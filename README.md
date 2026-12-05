@@ -51,8 +51,9 @@ npm run dev
 Backend-only secrets should stay in the backend runtime environment.
 
 - `backend/.env.example` documents the expected variables.
-- `OPENAI_API_KEY` must be set for the backend if you want OpenAI-backed extraction enabled.
-- Do not put `OPENAI_API_KEY` in the frontend. Frontend `VITE_*` variables are exposed to the browser.
+- `DEEPSEEK_API_KEY` must be set for the backend if you want LLM-backed extraction (DeepSeek by default).
+- Optional: `LLM_BASE_URL`, `LLM_MODEL`, `LLM_FAST_MODEL` (defaults point at DeepSeek `deepseek-chat`).
+- Do not put API keys in the frontend. Frontend `VITE_*` variables are exposed to the browser.
 
 Example Docker Compose pattern for the backend service:
 

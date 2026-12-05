@@ -2,11 +2,11 @@ from typing import List, Optional
 import logging
 import re
 
-from openai import OpenAI
 from pydantic import BaseModel
 
 from smartflight.agent.state import AgentState
 from smartflight.config import settings
+from smartflight.services.llm import chat_model, get_llm_client
 from smartflight.services.progress import emit_progress, raise_if_progress_cancelled
 
 logger = logging.getLogger(__name__)
@@ -136,11 +136,35 @@ def _build_previous_context(history: Optional[List[dict]], max_turns: int = 5) -
 
 def extract_preference_node(state: AgentState) -> AgentState:
     raise_if_progress_cancelled(state.get("progress_id"))
+    intent = state.get("travel_intent")
+    if isinstance(intent, dict) and intent.get("wants_flights") is False:
+        return {"clarification": None}
 
-    api_key = settings.openai_api_key
-    client = OpenAI(api_key=api_key) if api_key else None
-    if not client:
-        raise ValueError("OPENAI_API_KEY not set")
+    existing_preference = state.get("flight_preference") or {}
+    existing_alert_request = state.get("alert_request") or {}
+    user_filters = state.get("user_context", {}).get("filters") or []
+
+    try:
+        return _extract_preference_impl(state, existing_preference, existing_alert_request, user_filters)
+    except Exception:
+        logger.warning("Preference extraction failed; keeping prior preferences", exc_info=True)
+        merged = dict(existing_preference)
+        merged.update(_preference_from_filters(user_filters))
+        return {
+            "flight_preference": merged,
+            "alert_request": _infer_alert_request(state.get("user_input") or "", existing_alert_request),
+        }
+
+
+def _extract_preference_impl(
+    state: AgentState,
+    existing_preference: dict,
+    existing_alert_request: dict,
+    user_filters: list,
+) -> AgentState:
+    if not settings.openai_enabled:
+        raise ValueError("DEEPSEEK_API_KEY not set")
+    client = get_llm_client()
 
     emit_progress(
         state.get("progress_id"),
@@ -150,9 +174,6 @@ def extract_preference_node(state: AgentState) -> AgentState:
     raise_if_progress_cancelled(state.get("progress_id"))
 
     user_input = state["user_input"]
-    user_filters = state.get("user_context", {}).get("filters") or []
-    existing_preference = state.get("flight_preference") or {}
-    existing_alert_request = state.get("alert_request") or {}
     history = state.get("history")
     previous_context = _build_previous_context(history)
 
@@ -195,7 +216,7 @@ Extraction rules:
     logger.debug("[extract_preference] user_input: %s", user_input)
 
     response = client.beta.chat.completions.parse(
-        model="gpt-5-mini",
+        model=chat_model(),
         messages=[
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_input},

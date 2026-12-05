@@ -1,6 +1,6 @@
 """NLU: Parse user intent from natural language using LangGraph agent."""
 
-from datetime import datetime
+from datetime import date, datetime
 import logging
 import re
 from uuid import uuid4
@@ -8,6 +8,15 @@ from uuid import uuid4
 from smartflight.agent.agent import graph
 from smartflight.config import settings
 from smartflight.services.progress import ProgressCancelledError
+from smartflight.services.trip_discussion import (
+    advance_trip_discussion,
+    detect_trip_flags,
+    infer_relative_start,
+    is_unrelated_switch,
+    mentions_flights,
+    mentions_hotels,
+    mentions_itinerary,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -88,6 +97,12 @@ def _build_input_state(
         "alert_request": previous_state.get("alert_request"),
         "error_message": None,
         "flight_choices": None,
+        "travel_intent": previous_state.get("travel_intent"),
+        "trip_brief": previous_state.get("trip_brief"),
+        "trip_clarification": previous_state.get("trip_clarification"),
+        # Live prices, availability, hours, and weather are never carried into the next turn.
+        "hotel_choices": None,
+        "itinerary_plan": None,
     }
 
 
@@ -122,6 +137,8 @@ def _append_history(result: dict, previous_history: list[dict], max_turns: int =
             "flight_query": result.get("flight_query"),
             "clarification": result.get("clarification"),
             "flight_preference": result.get("flight_preference"),
+            "trip_brief": result.get("trip_brief"),
+            "trip_clarification": result.get("trip_clarification"),
         }
     )
     result["history"] = history[-max_turns:]
@@ -230,6 +247,10 @@ def _infer_dates(message: str, previous_query: dict) -> tuple[str | None, str | 
 
     if MONTH_ONLY_PATTERN.search(message):
         return None, None
+
+    relative = infer_relative_start(message, date.today())
+    if relative:
+        return relative.isoformat(), previous_query.get("return_date")
 
     return previous_query.get("departure_date"), previous_query.get("return_date")
 
@@ -396,6 +417,89 @@ def _infer_alert_request(message: str, previous_alert_request: dict | None) -> d
     return previous
 
 
+def _trip_is_open(previous_state: dict) -> bool:
+    clarification = previous_state.get("trip_clarification") or {}
+    if clarification.get("action") == "discuss":
+        return True
+    intent = previous_state.get("travel_intent") or {}
+    return bool(intent.get("wants_itinerary") or intent.get("wants_hotels"))
+
+
+def _should_discuss_trip(message: str, previous_state: dict) -> bool:
+    if is_unrelated_switch(message):
+        return False
+    # Prefer continuing an open trip; emergency heuristics only for cold-start fallback.
+    if _trip_is_open(previous_state):
+        return True
+    clarification = previous_state.get("trip_clarification") or {}
+    if clarification.get("phase") == "destination_pick":
+        return True
+    flags = detect_trip_flags(message)
+    if flags.get("wants_itinerary") or flags.get("wants_hotels"):
+        return True
+    from smartflight.services.destination_recommend import infer_destination_criteria
+
+    if infer_destination_criteria(message).get("tags"):
+        return True
+    return False
+
+
+def _fallback_wants_flights(message: str, previous_state: dict) -> bool:
+    if mentions_flights(message):
+        return True
+    previous_intent = previous_state.get("travel_intent") or {}
+    # Keep flight intent across trip discussion / confirmation turns ("yes", preferences, …).
+    if previous_intent.get("wants_flights"):
+        return True
+    if (previous_state.get("flight_query") or previous_state.get("clarification")) and not _should_discuss_trip(message, previous_state):
+        return True
+    if mentions_itinerary(message) or mentions_hotels(message) or _trip_is_open(previous_state):
+        return False
+    return True
+
+
+def _trip_fallback_updates(message: str, previous_state: dict, progress_id: str | None) -> dict:
+    if not _should_discuss_trip(message, previous_state):
+        return {}
+
+    intent = dict(previous_state.get("travel_intent") or {})
+    flags = detect_trip_flags(message)
+    intent["wants_itinerary"] = bool(intent.get("wants_itinerary") or flags["wants_itinerary"])
+    intent["wants_hotels"] = bool(intent.get("wants_hotels") or flags["wants_hotels"])
+    intent["wants_flights"] = bool(
+        flags.get("wants_flights")
+        or _fallback_wants_flights(message, previous_state)
+    )
+    # Emergency path only: OpenAI failed or disabled. Prefer agent extract_trip when available.
+    brief, clarification = advance_trip_discussion(
+        previous_state.get("trip_brief"),
+        message,
+        intent,
+        history=previous_state.get("history"),
+        use_text_heuristics=True,
+    )
+    updates = {
+        "travel_intent": intent,
+        "trip_brief": brief,
+        "trip_clarification": clarification,
+        "hotel_choices": None,
+        "itinerary_plan": None,
+    }
+    if clarification.get("action") == "plan":
+        from smartflight.agent.plan_trip import plan_trip_node
+
+        planned = plan_trip_node(
+            {
+                "travel_intent": intent,
+                "trip_brief": brief,
+                "user_input": message,
+                "progress_id": progress_id,
+            }
+        )
+        updates.update(planned)
+    return updates
+
+
 def _fallback_result(
     message: str,
     user_context: dict | None,
@@ -414,6 +518,83 @@ def _fallback_result(
     previous_history = list(previous_state.get("history") or [])
     previous_alert_request = dict(previous_state.get("alert_request") or {})
     context_filters = list((user_context or {}).get("filters") or [])
+    trip_updates = _trip_fallback_updates(message, previous_state, progress_id)
+
+    def _finish(payload, history):
+        if trip_updates:
+            payload = {**payload, **trip_updates}
+        return _append_history(payload, history)
+
+    if not _fallback_wants_flights(message, previous_state):
+        return _finish(
+            {
+                "session_id": session_id,
+                "progress_id": progress_id,
+                "user_input": message,
+                "user_context": user_context or {},
+                "flight_query": None,
+                "clarification": None,
+                "flight_preference": previous_preference,
+                "alert_request": _infer_alert_request(message, previous_alert_request),
+                "error_message": None,
+                "flight_choices": None,
+            },
+            previous_history,
+        )
+
+    # When flights are requested with a trip brief, seed airports/dates from that brief.
+    from smartflight.services.trip_flight_bridge import enrich_flight_state_from_trip
+
+    seed_state = {
+        "travel_intent": {"wants_flights": True, **(trip_updates.get("travel_intent") or previous_state.get("travel_intent") or {})},
+        "trip_brief": (trip_updates.get("trip_brief") or previous_state.get("trip_brief")),
+        "history": previous_history,
+        "user_input": message,
+        "flight_query": previous_query,
+        "clarification": previous_clarification,
+    }
+    seeded = enrich_flight_state_from_trip(seed_state, {})
+    if seeded.get("flight_query"):
+        # Emergency path still does a real MCP search — never invent demo fares.
+        from smartflight.agent.search_flights import search_flights_node
+
+        searched = search_flights_node(
+            {
+                "flight_query": seeded["flight_query"],
+                "progress_id": progress_id,
+            }
+        )
+        return _finish(
+            {
+                "session_id": session_id,
+                "progress_id": progress_id,
+                "user_input": message,
+                "user_context": user_context or {},
+                "flight_query": seeded["flight_query"],
+                "clarification": None,
+                "flight_preference": previous_preference,
+                "alert_request": _infer_alert_request(message, previous_alert_request),
+                "error_message": searched.get("error_message"),
+                "flight_choices": searched.get("flight_choices"),
+            },
+            previous_history,
+        )
+    if seeded.get("clarification"):
+        return _finish(
+            {
+                "session_id": session_id,
+                "progress_id": progress_id,
+                "user_input": message,
+                "user_context": user_context or {},
+                "flight_query": None,
+                "clarification": seeded["clarification"],
+                "flight_preference": previous_preference,
+                "alert_request": _infer_alert_request(message, previous_alert_request),
+                "error_message": None,
+                "flight_choices": None,
+            },
+            previous_history,
+        )
 
     trip = _infer_trip(message, previous_query)
     holiday_duration_intent = _has_holiday_duration_intent(message)
@@ -448,7 +629,7 @@ def _fallback_result(
     }
 
     if from_airport in to_airports:
-        return _append_history(
+        return _finish(
             {
                 "session_id": session_id,
                 "progress_id": progress_id,
@@ -479,7 +660,7 @@ def _fallback_result(
         partial_query=partial_query,
     )
     if clarification:
-        return _append_history(
+        return _finish(
             {
                 "session_id": session_id,
                 "progress_id": progress_id,
@@ -509,7 +690,7 @@ def _fallback_result(
     if destination_scope:
         flight_query["destination_scope"] = destination_scope
 
-    return _append_history(
+    return _finish(
         {
             "session_id": session_id,
             "progress_id": progress_id,

@@ -13,7 +13,7 @@ authors = [
 ]
 dependencies = [
   "httpx>=0.28.1",
-  "mcp>=1.14.1",
+  "mcp>=1.14.1,<2",
   "playwright>=1.52.0",
   "protobuf>=6.31.1",
   "selectolax>=0.3.28",

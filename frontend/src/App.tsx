@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect } from 'react'
 import { ChatMessage } from './components/ChatMessage'
 import './App.css'
-import type { ChatProgressStage, FlightOption, FilterTag } from './types'
+import type { ChatProgressStage, FilterTag, FlightOption, HotelStay, ItineraryPlan } from './types'
 import { fetchBookingUrl, sendChatMessageStream } from './api'
 import { getFlightRouteLabel } from './utils/flightRoute'
 
@@ -20,11 +20,14 @@ function formatLoadingTitle(message: string | null) {
 
 const STAGE_SUBTEXT: Record<ChatProgressStage, string> = {
   starting_pipeline: 'Starting the request pipeline.',
-  checking_intent: 'Checking that this is a flight-search request.',
+  checking_intent: 'Checking whether this is a flight, itinerary, or hotel request.',
   extracting_query: 'Reading route, date, passenger, and destination details.',
   extracting_preferences: 'Reading airline, price, stop, and duration preferences.',
   searching_flights: 'Checking live route combinations and available options.',
   ranking_results: 'Ranking and filtering the available options.',
+  discussing_trip: 'Asking about trip details that are still undecided.',
+  searching_hotels: 'Searching live hotel prices and availability.',
+  planning_itinerary: 'Searching live weather, opening hours, and events.',
   preparing_results: 'Preparing the results for display.',
   writing_recommendation: 'Writing a short recommendation based on what was found.',
 }
@@ -34,6 +37,8 @@ interface MessageRecord {
   role: 'user' | 'assistant'
   content: string
   flights?: FlightOption[]
+  hotels?: HotelStay[]
+  itinerary?: ItineraryPlan
   resultSetId?: string
   descriptionOfRecommendation?: string
 }
@@ -48,7 +53,7 @@ function createMessageId() {
 
 function getLoadingSubtext(stage: ChatProgressStage | null, elapsedSeconds: number) {
   if (elapsedSeconds >= 12) {
-    return 'Still working. Live flight lookups can take a little longer.'
+    return 'Still working. Live lookups can take a little longer.'
   }
 
   if (elapsedSeconds >= 6) {
@@ -171,7 +176,7 @@ export default function App() {
     }
 
     appendAssistantMessage(
-      `Fetching booking URL for flight ${routeLabel}. You will be automatically redirected to the booking page shortly.`,
+      `Opening Google Flights search for ${routeLabel}...`,
     )
     setBookingFlightIds(prev => ({ ...prev, [bookingKey]: true }))
 
@@ -234,6 +239,8 @@ export default function App() {
           role: 'assistant',
           content: data.reply,
           flights: data.flights ?? undefined,
+          hotels: data.hotels ?? undefined,
+          itinerary: data.itinerary ?? undefined,
           resultSetId: data.resultSetId ?? undefined,
           descriptionOfRecommendation: data.description_of_recommendation ?? undefined,
         },
@@ -258,7 +265,7 @@ export default function App() {
     <div className="app">
       <header className="header">
         <h1>SmartFlight</h1>
-        <p className="subtitle">Intelligent Flight-Discovery Agent · NUS CS5260 Project</p>
+        <p className="subtitle">Flights, itineraries, and hotels · NUS CS5260 Project</p>
       </header>
 
       <main className="chat-container">
@@ -266,7 +273,7 @@ export default function App() {
           {messages.length === 0 && (
             <div className="welcome">
               <p>Tell me your travel plans in natural language.</p>
-              <p className="hint">e.g. &quot;I want a 7 days trip to Paris next month&quot;</p>
+              <p className="hint">e.g. &quot;Plan a 5-day Tokyo trip and book a hotel&quot; or &quot;Find a flight to Paris&quot;</p>
             </div>
           )}
           {messages.map((m, i) => (
@@ -276,6 +283,8 @@ export default function App() {
               role={m.role}
               content={m.content}
               flights={m.flights}
+              hotels={m.hotels}
+              itinerary={m.itinerary}
               resultSetId={m.resultSetId}
               descriptionOfRecommendation={m.descriptionOfRecommendation}
               filtersRef={i === messages.length - 1 ? filtersRef : undefined}
@@ -317,7 +326,7 @@ export default function App() {
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={(e) => e.key === 'Enter' && sendMessage()}
-              placeholder={messages.length === 0 ? 'I want a 7 days trip to Paris next month' : ''}
+              placeholder={messages.length === 0 ? 'Plan a 5-day Tokyo trip and book a hotel' : ''}
               disabled={loading}
             />
             <button onClick={sendMessage} disabled={loading || !input.trim()}>

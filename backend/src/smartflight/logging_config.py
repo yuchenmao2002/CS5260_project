@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 from contextvars import Context, ContextVar, copy_context
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
+
+try:
+    from datetime import UTC
+except ImportError:  # Python < 3.11
+    UTC = timezone.utc
 import json
 import logging
 import os

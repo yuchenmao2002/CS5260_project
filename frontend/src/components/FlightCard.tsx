@@ -143,23 +143,24 @@ export function FlightCard({ flight, isBooking = false, onBook }: FlightCardProp
         <div className="flight-price-action">
           <span className="price">SGD {flight.price}</span>
           {flight.bookingUrl ? (
-            <button
+            <a
               className="book-btn"
-              type="button"
-              onClick={() => onBook?.(flight)}
-              title={bookingHost ? `Book on ${bookingHost}` : 'Book on external website'}
+              href={flight.bookingUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={bookingHost ? `Search on ${bookingHost}` : 'Open Google Flights search'}
             >
-              <span>{isBooking ? 'Fetching...' : 'Book Now'}</span>
-            </button>
+              <span>Book Now</span>
+            </a>
           ) : (
             <button
               className="book-btn"
               type="button"
               onClick={() => onBook?.(flight)}
               disabled={isBooking}
-              title={isBooking ? `Fetching booking link for ${getFlightRouteLabel(flight)}` : 'Fetch booking link'}
+              title={isBooking ? `Fetching booking link for ${getFlightRouteLabel(flight)}` : 'Open Google Flights search'}
             >
-              <span>{isBooking ? 'Fetching...' : 'Book Now'}</span>
+              <span>{isBooking ? 'Opening...' : 'Book Now'}</span>
             </button>
           )}
         </div>

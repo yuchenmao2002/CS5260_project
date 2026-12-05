@@ -1,4 +1,9 @@
-from typing import Any, NotRequired, TypedDict, Optional, List, Literal
+from typing import Any, TypedDict, Optional, List, Literal
+
+try:
+    from typing import NotRequired
+except ImportError:  # Python < 3.11
+    from typing_extensions import NotRequired
 
 class FlightQuery(TypedDict):
     trip: Literal["one_way", "round_trip"]
@@ -67,3 +72,8 @@ class AgentState(TypedDict):
     flight_choices: Optional[List[FlightInformation]]
     error_message: Optional[str]                   # Node error message (e.g. missing origin)
     history: Optional[List[dict]]                  # history of turns
+    travel_intent: NotRequired[Optional[dict]]     # flights / itinerary / hotels requested this conversation
+    trip_brief: NotRequired[Optional[dict]]        # agreed requirements; never stores live prices or hours
+    trip_clarification: NotRequired[Optional[dict]]
+    hotel_choices: NotRequired[Optional[List[dict]]]
+    itinerary_plan: NotRequired[Optional[dict]]

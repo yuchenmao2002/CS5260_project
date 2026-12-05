@@ -76,10 +76,26 @@ def _extract_tool_payload(result) -> dict[str, Any]:
     if getattr(result, "content", None):
         for item in result.content:
             text = getattr(item, "text", None)
-            if isinstance(text, str) and text.strip().startswith("{"):
+            if not isinstance(text, str) or not text.strip():
+                continue
+            stripped = text.strip()
+            if stripped.startswith("{"):
                 import json
 
-                return json.loads(text)
+                try:
+                    parsed = json.loads(stripped)
+                except json.JSONDecodeError:
+                    parsed = None
+                if isinstance(parsed, dict):
+                    # Nested ErrorData.data from McpError, or a direct tool payload.
+                    nested = parsed.get("data")
+                    if isinstance(nested, dict) and (
+                        "code" in nested or "message" in nested
+                    ):
+                        return dict(nested)
+                    return parsed
+            # Plain-text tool failure (FastMCP sometimes surfaces only the message).
+            return {"message": stripped, "code": "mcp_tool_error"}
     return {}
 
 

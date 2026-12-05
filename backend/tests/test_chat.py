@@ -55,7 +55,7 @@ def test_guardrail_treats_short_answer_as_flight_followup(monkeypatch):
             )
 
     monkeypatch.setattr(guardrail_module.settings, "OPENAI_API_KEY", "test-key")
-    monkeypatch.setattr(guardrail_module, "OpenAI", FakeOpenAIClient)
+    monkeypatch.setattr(guardrail_module, "get_llm_client", lambda: FakeOpenAIClient(api_key="test-key"))
 
     result = guardrail_module.intent_guardrail_node(
         {
@@ -104,7 +104,7 @@ def test_guardrail_accepts_duration_answer_to_pending_clarification(monkeypatch)
             )
 
     monkeypatch.setattr(guardrail_module.settings, "OPENAI_API_KEY", "test-key")
-    monkeypatch.setattr(guardrail_module, "OpenAI", FakeOpenAIClient)
+    monkeypatch.setattr(guardrail_module, "get_llm_client", lambda: FakeOpenAIClient(api_key="test-key"))
 
     result = guardrail_module.intent_guardrail_node(
         {
@@ -172,7 +172,7 @@ def test_extract_query_turns_suggest_followup_into_europe_destinations(monkeypat
             )
 
     monkeypatch.setattr(extract_query_module.settings, "OPENAI_API_KEY", "test-key")
-    monkeypatch.setattr(extract_query_module, "OpenAI", FakeOpenAIClient)
+    monkeypatch.setattr(extract_query_module, "get_llm_client", lambda: FakeOpenAIClient(api_key="test-key"))
 
     result = extract_query_module.extract_query_node(
         {
@@ -241,7 +241,7 @@ def test_extract_query_asks_for_choice_for_broad_europe_destination(monkeypatch)
             )
 
     monkeypatch.setattr(extract_query_module.settings, "OPENAI_API_KEY", "test-key")
-    monkeypatch.setattr(extract_query_module, "OpenAI", FakeOpenAIClient)
+    monkeypatch.setattr(extract_query_module, "get_llm_client", lambda: FakeOpenAIClient(api_key="test-key"))
 
     result = extract_query_module.extract_query_node(
         {
@@ -296,7 +296,7 @@ def test_extract_query_resolves_city_without_destination_choice(monkeypatch):
             )
 
     monkeypatch.setattr(extract_query_module.settings, "OPENAI_API_KEY", "test-key")
-    monkeypatch.setattr(extract_query_module, "OpenAI", FakeOpenAIClient)
+    monkeypatch.setattr(extract_query_module, "get_llm_client", lambda: FakeOpenAIClient(api_key="test-key"))
 
     result = extract_query_module.extract_query_node(
         {
@@ -349,7 +349,7 @@ def test_extract_query_asks_for_choice_when_llm_returns_too_many_destinations(mo
             )
 
     monkeypatch.setattr(extract_query_module.settings, "OPENAI_API_KEY", "test-key")
-    monkeypatch.setattr(extract_query_module, "OpenAI", FakeOpenAIClient)
+    monkeypatch.setattr(extract_query_module, "get_llm_client", lambda: FakeOpenAIClient(api_key="test-key"))
 
     result = extract_query_module.extract_query_node(
         {
@@ -1015,8 +1015,8 @@ def test_chat_demo_uses_fallback_query_without_short_circuit(monkeypatch):
     assert data["flights"]
 
 
-def test_chat_live_results_do_not_eagerly_include_booking_urls(monkeypatch):
-    """Live results should defer booking-link resolution until the Book button is clicked."""
+def test_chat_live_results_include_google_flights_search_urls(monkeypatch):
+    """Live results should include a dated Google Flights search link (hotel-style)."""
 
     def fake_run_flight_search(message, user_context=None, session_id=None, progress_id=None):
         return {
@@ -1072,7 +1072,10 @@ def test_chat_live_results_do_not_eagerly_include_booking_urls(monkeypatch):
     assert resp.status_code == 200
     data = resp.json()
     assert data["flights"][0]["id"] == "result-1"
-    assert data["flights"][0]["bookingUrl"] is None
+    booking_url = data["flights"][0]["bookingUrl"]
+    assert booking_url.startswith("https://www.google.com/travel/flights")
+    assert "tfs=" in booking_url
+    assert "curr=SGD" in booking_url
 
 
 def test_booking_url_endpoint_returns_lazy_booking_url(monkeypatch):
@@ -1240,67 +1243,46 @@ def test_resolve_booking_url_prefers_saved_link_from_response(monkeypatch):
     assert booking_url == "https://booking.example/already-saved"
 
 
-def test_fetch_booking_url_for_choice_uses_mcp_and_returns_first_url(monkeypatch):
-    """Lazy booking lookup should resolve the first MCP booking URL for a selected itinerary."""
-
-    captured: dict | None = None
-
-    def fake_resolve_booking_urls(**kwargs):
-        nonlocal captured
-        captured = kwargs
-        return ["https://booking.example/retried", "https://booking.example/fallback"]
-
-    monkeypatch.setattr(filter_flights_module, "resolve_booking_urls", fake_resolve_booking_urls)
-
+def test_fetch_booking_url_for_choice_returns_google_flights_search():
+    """Book Now should open a dated Google Flights search page, not airline checkout."""
     booking_url = filter_flights_module.fetch_booking_url_for_choice(
         {
-            "trip": "one_way",
-            "from_airport": "SIN",
-            "to_airport": "TYO",
-            "departure_date": "2026-05-01",
-            "return_date": None,
+            "trip": "round_trip",
+            "from_airport": "CAN",
+            "to_airport": "CDG",
+            "departure_date": "2026-12-15",
+            "return_date": "2026-12-19",
             "booking_url": None,
             "outbound_selection_handle": None,
-            "selected_leg": {
-                "segments": [
-                    {
-                        "origin_airport": "SIN",
-                        "date": "2026-05-01",
-                        "destination_airport": "TYO",
-                        "marketing_airline_code": "SQ",
-                        "flight_number": "638",
-                    }
-                ]
-            },
+            "selected_leg": None,
             "selected_itinerary": None,
             "is_direct": True,
-            "airlines": ["SQ"],
-            "price": 420.0,
-            "duration": 430,
+            "airlines": ["CX"],
+            "price": 575.0,
+            "duration": 935,
             "flights": [],
-            "is_direct_2": None,
-            "airlines_2": None,
-            "price_2": None,
-            "duration_2": None,
-            "flights_2": None,
+            "is_direct_2": True,
+            "airlines_2": ["CX"],
+            "price_2": 520.0,
+            "duration_2": 800,
+            "flights_2": [],
         },
         {
-            "trip": "one_way",
-            "from_airport": "SIN",
-            "to_airports": ["TYO"],
-            "departure_date": "2026-05-01",
-            "return_date": None,
+            "trip": "round_trip",
+            "from_airport": "CAN",
+            "to_airports": ["CDG"],
+            "departure_date": "2026-12-15",
+            "return_date": "2026-12-19",
             "seat_classes": "economy",
             "passengers": 1,
             "is_multi_destination": False,
             "description_of_recommendation": None,
         },
     )
-
-    assert booking_url == "https://booking.example/retried"
-    assert captured is not None
-    assert captured["trip_type"] == "one-way"
-    assert captured["legs"][0]["origin_airport"] == "SIN"
+    assert booking_url is not None
+    assert booking_url.startswith("https://www.google.com/travel/flights")
+    assert "tfs=" in booking_url
+    assert "curr=SGD" in booking_url
 
 
 def test_extract_preference_merges_with_existing_state(monkeypatch):
@@ -1328,7 +1310,7 @@ def test_extract_preference_merges_with_existing_state(monkeypatch):
             )
 
     monkeypatch.setattr(extract_preference_module.settings, "OPENAI_API_KEY", "test-key")
-    monkeypatch.setattr(extract_preference_module, "OpenAI", FakeOpenAIClient)
+    monkeypatch.setattr(extract_preference_module, "get_llm_client", lambda: FakeOpenAIClient(api_key="test-key"))
 
     result = extract_preference_module.extract_preference_node(
         {
@@ -1378,7 +1360,7 @@ def test_extract_preference_applies_structured_ui_filters(monkeypatch):
             )
 
     monkeypatch.setattr(extract_preference_module.settings, "OPENAI_API_KEY", "test-key")
-    monkeypatch.setattr(extract_preference_module, "OpenAI", FakeOpenAIClient)
+    monkeypatch.setattr(extract_preference_module, "get_llm_client", lambda: FakeOpenAIClient(api_key="test-key"))
 
     result = extract_preference_module.extract_preference_node(
         {
@@ -1560,7 +1542,7 @@ def test_extract_query_skips_openai_when_progress_cancelled(monkeypatch):
     def fail_if_called(*args, **kwargs):
         raise AssertionError("OpenAI should not be called after cancellation")
 
-    monkeypatch.setattr(extract_query_module, "OpenAI", fail_if_called)
+    monkeypatch.setattr(extract_query_module, "get_llm_client", fail_if_called)
 
     try:
         with pytest.raises(progress_service.ProgressCancelledError):

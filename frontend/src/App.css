@@ -173,6 +173,7 @@
 
 .bubble p {
   margin: 0 0 0.5rem;
+  white-space: pre-wrap;
 }
 
 .bubble p:last-of-type {
@@ -669,4 +670,124 @@
 .input-area button:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+
+.trip-results {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  margin-top: 0.75rem;
+}
+
+.trip-card {
+  width: 100%;
+  background: white;
+  border: 1px solid #e2e8f0;
+  border-radius: 0.75rem;
+  padding: 0.9rem 1rem;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+}
+
+.trip-card-header {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.75rem;
+  align-items: baseline;
+}
+
+.trip-card-header h3,
+.itinerary-day h4,
+.hotel-card h4 {
+  margin: 0;
+  color: #0f172a;
+}
+
+.trip-card-header span,
+.trip-note,
+.hotel-source {
+  color: #64748b;
+  font-size: 0.8125rem;
+}
+
+.trip-summary,
+.trip-weather,
+.itinerary-day p,
+.hotel-card p {
+  margin: 0.45rem 0 0;
+  line-height: 1.5;
+}
+
+.itinerary-days,
+.hotel-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  margin-top: 0.75rem;
+}
+
+.itinerary-day,
+.hotel-card {
+  border-top: 1px solid #e2e8f0;
+  padding-top: 0.75rem;
+}
+
+.itinerary-day h4 {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.75rem;
+  font-size: 0.95rem;
+}
+
+.itinerary-day h4 span {
+  color: #64748b;
+  font-weight: 500;
+}
+
+.hotel-card {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  align-items: flex-start;
+}
+
+.hotel-copy {
+  min-width: 0;
+}
+
+.hotel-price {
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.hotel-book {
+  flex-shrink: 0;
+  padding: 0.55rem 0.8rem;
+  border-radius: 0.5rem;
+  background: #0f172a;
+  color: white;
+  text-decoration: none;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.trip-sources {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.75rem;
+  margin-top: 0.75rem;
+}
+
+.trip-sources a,
+.hotel-source {
+  color: #334155;
+}
+
+@media (max-width: 700px) {
+  .hotel-card,
+  .trip-card-header,
+  .itinerary-day h4 {
+    flex-direction: column;
+    align-items: flex-start;
+  }
 }

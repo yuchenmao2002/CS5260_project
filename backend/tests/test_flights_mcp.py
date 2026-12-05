@@ -1,6 +1,7 @@
-"""Focused tests for the local flights MCP integration layer."""
+"""Focused tests for local Google Flights search (fast_flights) and MCP helpers."""
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -8,49 +9,27 @@ from smartflight.agent import search_flights as search_flights_module
 from smartflight.services import flights_mcp
 
 
-def test_search_one_way_adapts_mcp_option_shape(monkeypatch):
-    """One-way MCP options should be normalized into the existing flight_choices shape."""
+def test_search_one_way_adapts_fast_flights_shape(monkeypatch):
+    """One-way fast_flights results should normalize into flight_choices."""
 
-    def fake_search_flights(**kwargs):
-        return {
-            "selection_phase": "initial",
-            "options": [
-                {
-                    "price": 420,
-                    "airlines": ["Singapore Airlines"],
-                    "segments": [
-                        {
-                            "origin_airport": "SIN",
-                            "origin_airport_name": "Singapore",
-                            "destination_airport": "TYO",
-                            "destination_airport_name": "Tokyo",
-                            "date": "2026-05-01",
-                            "departure_time": "08:00",
-                            "arrival_time": "16:00",
-                            "duration_minutes": 480,
-                            "marketing_airline_code": "SQ",
-                            "flight_number": "638",
-                            "aircraft_type": "A359",
-                        }
-                    ],
-                    "selected_leg": {
-                        "segments": [
-                            {
-                                "origin_airport": "SIN",
-                                "date": "2026-05-01",
-                                "destination_airport": "TYO",
-                                "marketing_airline_code": "SQ",
-                                "flight_number": "638",
-                            }
-                        ]
-                    },
-                    "outbound_selection_handle": None,
-                    "selected_itinerary": None,
-                }
-            ],
-        }
+    fake_leg = SimpleNamespace(
+        duration=480,
+        from_airport=SimpleNamespace(code="SIN", name="Singapore"),
+        to_airport=SimpleNamespace(code="TYO", name="Tokyo"),
+        departure=SimpleNamespace(date=(2026, 5, 1), time=(8, 0)),
+        arrival=SimpleNamespace(date=(2026, 5, 1), time=(16, 0)),
+        flight_number="SQ638",
+        flight_number_airline_code="SQ",
+        flight_number_numeric="638",
+    )
+    fake_result = SimpleNamespace(
+        airlines=["Singapore Airlines"],
+        price=420,
+        flights=[fake_leg],
+        tfu_token=None,
+    )
 
-    monkeypatch.setattr(search_flights_module, "mcp_search_flights", fake_search_flights)
+    monkeypatch.setattr(search_flights_module, "get_flights", lambda query: [fake_result])
 
     result = search_flights_module.search_one_way(
         {
@@ -69,112 +48,57 @@ def test_search_one_way_adapts_mcp_option_shape(monkeypatch):
     assert len(result) == 1
     choice = result[0]
     assert choice["trip"] == "one_way"
-    assert choice["selected_leg"]["segments"][0]["flight_number"] == "638"
-    assert choice["flights"][0]["from_airport"]["code"] == "SIN"
-    assert choice["flights"][0]["flight_number"] == "SQ638"
+    assert choice["flights"][0].flight_number == "SQ638"
     assert choice["duration"] == 480
+    assert choice["price"] == 420.0
 
 
-def test_search_round_trip_combines_initial_and_follow_up_options(monkeypatch):
-    """Round-trip MCP search should combine outbound and return selections into one choice."""
+def test_search_round_trip_combines_outbound_and_return(monkeypatch):
+    """Round-trip search should pair outbound + return options."""
 
-    def fake_search_flights(**kwargs):
-        return {
-            "selection_phase": "initial",
-            "options": [
-                {
-                    "price": 500,
-                    "airlines": ["Singapore Airlines"],
-                    "segments": [
-                        {
-                            "origin_airport": "SIN",
-                            "origin_airport_name": "Singapore",
-                            "destination_airport": "TYO",
-                            "destination_airport_name": "Tokyo",
-                            "date": "2026-05-01",
-                            "departure_time": "08:00",
-                            "arrival_time": "16:00",
-                            "duration_minutes": 480,
-                            "marketing_airline_code": "SQ",
-                            "flight_number": "638",
-                            "aircraft_type": "A359",
-                        }
-                    ],
-                    "selected_leg": {
-                        "segments": [
-                            {
-                                "origin_airport": "SIN",
-                                "date": "2026-05-01",
-                                "destination_airport": "TYO",
-                                "marketing_airline_code": "SQ",
-                                "flight_number": "638",
-                            }
-                        ]
-                    },
-                    "outbound_selection_handle": "opaque-handle",
-                }
-            ],
-        }
-
-    def fake_search_return_flights(**kwargs):
-        assert kwargs["outbound_selection_handle"] == "opaque-handle"
-        return {
-            "selection_phase": "follow-up",
-            "options": [
-                {
-                    "price": 450,
-                    "airlines": ["Singapore Airlines"],
-                    "segments": [
-                        {
-                            "origin_airport": "TYO",
-                            "origin_airport_name": "Tokyo",
-                            "destination_airport": "SIN",
-                            "destination_airport_name": "Singapore",
-                            "date": "2026-05-08",
-                            "departure_time": "10:00",
-                            "arrival_time": "16:30",
-                            "duration_minutes": 390,
-                            "marketing_airline_code": "SQ",
-                            "flight_number": "639",
-                            "aircraft_type": "A359",
-                        }
-                    ],
-                    "selected_itinerary": {
-                        "legs": [
-                            {
-                                "segments": [
-                                    {
-                                        "origin_airport": "SIN",
-                                        "date": "2026-05-01",
-                                        "destination_airport": "TYO",
-                                        "marketing_airline_code": "SQ",
-                                        "flight_number": "638",
-                                    }
-                                ]
-                            },
-                            {
-                                "segments": [
-                                    {
-                                        "origin_airport": "TYO",
-                                        "date": "2026-05-08",
-                                        "destination_airport": "SIN",
-                                        "marketing_airline_code": "SQ",
-                                        "flight_number": "639",
-                                    }
-                                ]
-                            },
-                        ]
-                    },
-                }
-            ],
-        }
-
-    monkeypatch.setattr(search_flights_module, "mcp_search_flights", fake_search_flights)
-    monkeypatch.setattr(
-        search_flights_module,
-        "mcp_search_return_flights",
-        fake_search_return_flights,
+    outbound_leg = SimpleNamespace(
+        duration=480,
+        from_airport=SimpleNamespace(code="SIN", name="Singapore"),
+        to_airport=SimpleNamespace(code="TYO", name="Tokyo"),
+        departure=SimpleNamespace(date=(2026, 5, 1), time=(8, 0)),
+        arrival=SimpleNamespace(date=(2026, 5, 1), time=(16, 0)),
+        flight_number="SQ638",
+        flight_number_airline_code="SQ",
+        flight_number_numeric="638",
     )
+    inbound_leg = SimpleNamespace(
+        duration=390,
+        from_airport=SimpleNamespace(code="TYO", name="Tokyo"),
+        to_airport=SimpleNamespace(code="SIN", name="Singapore"),
+        departure=SimpleNamespace(date=(2026, 5, 8), time=(10, 0)),
+        arrival=SimpleNamespace(date=(2026, 5, 8), time=(16, 30)),
+        flight_number="SQ639",
+        flight_number_airline_code="SQ",
+        flight_number_numeric="639",
+    )
+    outbound = SimpleNamespace(
+        airlines=["Singapore Airlines"],
+        price=500,
+        flights=[outbound_leg],
+        tfu_token="opaque-token",
+    )
+    inbound = SimpleNamespace(
+        airlines=["Singapore Airlines"],
+        price=450,
+        flights=[inbound_leg],
+        tfu_token=None,
+    )
+
+    calls = {"n": 0}
+
+    def fake_get_flights(query):
+        calls["n"] += 1
+        if getattr(query, "tfu", None):
+            assert query.selected_outbound_flight
+            return [inbound]
+        return [outbound]
+
+    monkeypatch.setattr(search_flights_module, "get_flights", fake_get_flights)
 
     result = search_flights_module.search_round_trip(
         {
@@ -190,12 +114,11 @@ def test_search_round_trip_combines_initial_and_follow_up_options(monkeypatch):
         }
     )
 
+    assert calls["n"] == 2
     assert len(result) == 1
     choice = result[0]
     assert choice["trip"] == "round_trip"
-    assert choice["outbound_selection_handle"] == "opaque-handle"
-    assert choice["selected_itinerary"]["legs"][1]["segments"][0]["flight_number"] == "639"
-    assert choice["flights_2"][0]["to_airport"]["code"] == "SIN"
+    assert choice["flights_2"][0].flight_number == "SQ639"
     assert choice["price"] == 500.0
     assert choice["price_2"] == 450.0
 

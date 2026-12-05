@@ -4,9 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from openai import OpenAI
-
 from smartflight.config import settings
+from smartflight.services.llm import chat_model, get_llm_client
 
 
 def _fallback_rephrase(raw_text: str) -> str:
@@ -48,7 +47,7 @@ def rephrase_recommendation_as_assistant(
     if not settings.openai_enabled:
         return fallback_text
 
-    client = OpenAI(api_key=settings.openai_api_key)
+    client = get_llm_client()
     query = flight_query or {}
     origin = query.get("from_airport")
     destinations = query.get("to_airports") or []
@@ -57,7 +56,7 @@ def rephrase_recommendation_as_assistant(
     return_date = query.get("return_date")
 
     response = client.chat.completions.create(
-        model="gpt-5-mini",
+        model=chat_model(),
         messages=[
             {
                 "role": "system",

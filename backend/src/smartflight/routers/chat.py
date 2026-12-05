@@ -84,6 +84,39 @@ class FlightOption(BaseModel):
     bookingUrl: str | None = None
 
 
+class HotelStay(BaseModel):
+    id: str
+    name: str
+    area: str | None = None
+    pricePerNight: float | None = None
+    currency: str | None = None
+    stars: float | None = None
+    bookingUrl: str
+    sourceUrl: str | None = None
+    summary: str | None = None
+    searchedAt: str
+
+
+class ItineraryDay(BaseModel):
+    day: int
+    date: str | None = None
+    title: str
+    morning: str
+    afternoon: str
+    evening: str
+    notes: str | None = None
+
+
+class ItineraryPlan(BaseModel):
+    destination: str
+    summary: str
+    days: list[ItineraryDay]
+    weather: str | None = None
+    searchedAt: str
+    sources: list[str] = Field(default_factory=list)
+    note: str | None = None
+
+
 class ChatResponse(BaseModel):
     """Chat response body."""
 
@@ -93,6 +126,8 @@ class ChatResponse(BaseModel):
     alertId: str | None = None
     alertStatus: str | None = None
     description_of_recommendation: str | None = None
+    hotels: list[HotelStay] | None = None
+    itinerary: ItineraryPlan | None = None
     intent: dict | None = None
 
 
@@ -150,6 +185,9 @@ def _build_intent(result: dict) -> dict:
         "flight_query": result.get("flight_query"),
         "clarification": result.get("clarification"),
         "flight_preference": result.get("flight_preference"),
+        "travel_intent": result.get("travel_intent"),
+        "trip_brief": result.get("trip_brief"),
+        "trip_clarification": result.get("trip_clarification"),
         "error_message": result.get("error_message"),
     }
 
@@ -174,6 +212,45 @@ def _build_route_info(query: dict) -> str:
         date_info += f" (returning {return_date})"
 
     return f"from {origin_str} to {destination_str}{date_info}"
+
+
+def _live_travel_text(result: dict) -> str:
+    """Short intro only; cards below carry the full itinerary and hotel details."""
+    chinese = (result.get("trip_brief") or {}).get("language") == "zh"
+    parts: list[str] = []
+    itinerary = result.get("itinerary_plan") or {}
+    hotels = result.get("hotel_choices") or []
+    if itinerary:
+        parts.append(
+            "下面是本轮重新搜索的行程（开放时间/票价仅在结果里写明时列出）。"
+            if chinese
+            else "Below is this turn's live itinerary. Hours and ticket prices appear only when the search stated them."
+        )
+    if hotels:
+        parts.append(
+            f"酒店也已重新搜索，共 {len(hotels)} 个入口；没有写明的房价不会估计。"
+            if chinese
+            else f"Hotels were searched again ({len(hotels)} options). Missing nightly rates were not estimated."
+        )
+    return " ".join(parts)
+
+
+def _with_live_travel(response: ChatResponse, result: dict) -> ChatResponse:
+    hotels = result.get("hotel_choices") or None
+    itinerary = result.get("itinerary_plan")
+    if not hotels and not itinerary:
+        return response
+    extra = _live_travel_text(result)
+    reply = response.reply or ""
+    if extra and extra not in reply:
+        reply = f"{reply}\n\n{extra}".strip()
+    return response.model_copy(
+        update={
+            "reply": reply,
+            "hotels": [HotelStay(**item) for item in hotels] if hotels else None,
+            "itinerary": ItineraryPlan(**itinerary) if itinerary else None,
+        }
+    )
 
 
 def _new_progress_id(session_id: str) -> str:
@@ -270,33 +347,19 @@ def _iter_response_events(
         }
         return
 
-    if intent.get("error_message"):
-        alert_id, alert_status = _create_alert_from_available_query()
-        reply = intent["error_message"]
-        if alert_id:
-            reply = (
-                "No matching flights right now. "
-                f"I will notify {alert_email} when any matching flight appears."
-            )
-        yield {
-            "type": "completed",
-            "data": ChatResponse(
-                reply=reply,
-                flights=None,
-                resultSetId=None,
-                alertId=alert_id,
-                alertStatus=alert_status,
-                description_of_recommendation=None,
-                intent=intent,
-            ),
-        }
-        return
+    trip_clarification = result.get("trip_clarification") or {}
+    travel_intent = result.get("travel_intent") if isinstance(result.get("travel_intent"), dict) else {}
+    wants_flights = True if not travel_intent else bool(travel_intent.get("wants_flights", True))
+    wants_itinerary = bool(travel_intent.get("wants_itinerary")) if travel_intent else False
+    wants_hotels = bool(travel_intent.get("wants_hotels")) if travel_intent else False
+    trip_live = bool(result.get("hotel_choices") or result.get("itinerary_plan"))
+    trip_ready = trip_clarification.get("action") in {"plan", "hold"} and (wants_itinerary or wants_hotels)
 
-    if clarification and not clarification.get("can_search", True):
+    if trip_clarification.get("action") == "discuss":
         yield {
             "type": "completed",
             "data": ChatResponse(
-                reply=clarification.get("question") or "Could you share a bit more detail about the trip?",
+                reply=trip_clarification.get("question") or "Could you share a bit more about the trip?",
                 flights=None,
                 resultSetId=None,
                 alertId=None,
@@ -305,6 +368,73 @@ def _iter_response_events(
                 intent=intent,
             ),
         }
+        return
+
+    if not wants_flights:
+        reply = _live_travel_text(result)
+        if not reply:
+            reply = trip_clarification.get("question") or (
+                "The confirmed trip brief is unchanged. Ask me to search hotels or rebuild the itinerary "
+                "and I will look up prices, hours, and weather again."
+            )
+        yield {
+            "type": "completed",
+            "data": _with_live_travel(
+                ChatResponse(
+                    reply=reply,
+                    flights=None,
+                    resultSetId=None,
+                    alertId=None,
+                    alertStatus=None,
+                    description_of_recommendation=None,
+                    intent=intent,
+                ),
+                result,
+            ),
+        }
+        return
+
+    if intent.get("error_message"):
+        alert_id, alert_status = _create_alert_from_available_query()
+        reply = intent["error_message"]
+        if alert_id:
+            reply = (
+                "No matching flights right now. "
+                f"I will notify {alert_email} when any matching flight appears."
+            )
+        response = ChatResponse(
+            reply=reply,
+            flights=None,
+            resultSetId=None,
+            alertId=alert_id,
+            alertStatus=alert_status,
+            description_of_recommendation=None,
+            intent=intent,
+        )
+        if trip_ready and trip_live:
+            response = _with_live_travel(response, result)
+        yield {"type": "completed", "data": response}
+        return
+
+    # Ask for missing flight fields, but still show hotel/itinerary if those are ready.
+    if wants_flights and clarification and not clarification.get("can_search", True):
+        reply = clarification.get("question") or "Could you share a bit more detail about the trip?"
+        if trip_ready and trip_live:
+            trip_text = _live_travel_text(result)
+            if trip_text:
+                reply = f"{reply}\n\n{trip_text}"
+        response = ChatResponse(
+            reply=reply,
+            flights=None,
+            resultSetId=None,
+            alertId=None,
+            alertStatus=None,
+            description_of_recommendation=None,
+            intent=intent,
+        )
+        if trip_ready and trip_live:
+            response = _with_live_travel(response, result)
+        yield {"type": "completed", "data": response}
         return
 
     yield {
@@ -337,7 +467,8 @@ def _iter_response_events(
             for idx, choice in enumerate(graph_flights, start=1)
         ]
     else:
-        demo_flights = get_flights(intent, use_demo=use_demo)
+        live_error = result.get("error_message")
+        demo_flights = get_flights(intent, use_demo=use_demo) if use_demo else []
         if demo_flights:
             store_result_set(
                 session_id,
@@ -345,10 +476,13 @@ def _iter_response_events(
                 query,
                 demo_flights=demo_flights,
             )
-            reply = f"Found {len(demo_flights)} flight option(s) {route_info}. See details below."
+            reply = (
+                f"Demo mode: showing {len(demo_flights)} sample option(s) {route_info}. "
+                "These are not live fares."
+            )
             flight_options = [FlightOption(**format_demo_flight(flight)) for flight in demo_flights]
         else:
-            reply = "No matching flights were found for your request."
+            reply = live_error or "No matching live flights were found for your request."
             flight_options = None
             result_set_id = None
 
@@ -373,17 +507,20 @@ def _iter_response_events(
             flight_count=len(flight_options) if flight_options else 0,
         )
 
+    response = ChatResponse(
+        reply=reply,
+        flights=flight_options,
+        resultSetId=result_set_id,
+        alertId=alert_id,
+        alertStatus=alert_status,
+        description_of_recommendation=description_of_recommendation,
+        intent=intent,
+    )
+    if trip_clarification.get("action") == "plan":
+        response = _with_live_travel(response, result)
     yield {
         "type": "completed",
-        "data": ChatResponse(
-            reply=reply,
-            flights=flight_options,
-            resultSetId=result_set_id,
-            alertId=alert_id,
-            alertStatus=alert_status,
-            description_of_recommendation=description_of_recommendation,
-            intent=intent,
-        ),
+        "data": response,
     }
 
 

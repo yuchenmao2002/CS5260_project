@@ -35,7 +35,12 @@ class Settings:
 
         self.API_PREFIX: str = "/api"
         self.CORS_ORIGINS: list[str] = ["http://localhost:5173", "http://127.0.0.1:5173"]
-        self.OPENAI_API_KEY: str | None = os.getenv("OPENAI_API_KEY")
+        # DeepSeek is the default LLM provider (OpenAI-compatible HTTP API).
+        self.DEEPSEEK_API_KEY: str | None = os.getenv("DEEPSEEK_API_KEY")
+        self.OPENAI_API_KEY: str | None = os.getenv("OPENAI_API_KEY")  # optional fallback
+        self.LLM_BASE_URL: str = os.getenv("LLM_BASE_URL", "https://api.deepseek.com")
+        self.LLM_MODEL: str = os.getenv("LLM_MODEL", "deepseek-chat")
+        self.LLM_FAST_MODEL: str = os.getenv("LLM_FAST_MODEL", "deepseek-chat")
         self.PROJECT_ROOT: Path = project_root
         self.FLIGHTS_SEARCH_REPO: Path = Path(
             os.getenv("FLIGHTS_SEARCH_REPO", str(flights_search_repo))
@@ -81,14 +86,24 @@ class Settings:
         return bool(self.SMTP_HOST and self.SMTP_USERNAME and self.SMTP_PASSWORD and self.SMTP_FROM_EMAIL)
 
     @property
+    def llm_api_key(self) -> str | None:
+        """Prefer DeepSeek; fall back to OPENAI_API_KEY if set."""
+        return (
+            self.DEEPSEEK_API_KEY
+            or os.getenv("DEEPSEEK_API_KEY")
+            or self.OPENAI_API_KEY
+            or os.getenv("OPENAI_API_KEY")
+        )
+
+    @property
     def openai_api_key(self) -> str | None:
-        """Resolve the OpenAI API key from settings first, then the process environment."""
-        return self.OPENAI_API_KEY or os.getenv("OPENAI_API_KEY")
+        """Backward-compatible alias for ``llm_api_key``."""
+        return self.llm_api_key
 
     @property
     def openai_enabled(self) -> bool:
-        """Whether OpenAI-backed features are configured."""
-        return bool(self.openai_api_key)
+        """Whether LLM-backed features are configured (DeepSeek / compatible key)."""
+        return bool(self.llm_api_key)
 
 
 settings = Settings()

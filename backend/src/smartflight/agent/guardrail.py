@@ -2,12 +2,16 @@
 import logging
 import re
 
-from openai import OpenAI
 from pydantic import BaseModel
 
 from smartflight.agent.state import AgentState
 from smartflight.config import settings
+from smartflight.services.llm import fast_model, get_llm_client
 from smartflight.services.progress import emit_progress, raise_if_progress_cancelled
+from smartflight.services.trip_discussion import (
+    detect_trip_flags,
+    is_unrelated_switch,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +37,9 @@ SHORT_FOLLOWUP_PATTERN = re.compile(
 # Define a minimal output schema to ensure fast model response
 class IntentClassification(BaseModel):
     is_flight_related: bool
+    wants_flights: bool = False
+    wants_itinerary: bool = False
+    wants_hotels: bool = False
 
 
 def _is_pending_clarification_followup(state: AgentState) -> bool:
@@ -45,6 +52,16 @@ def _is_pending_clarification_followup(state: AgentState) -> bool:
         return False
 
     return bool(SHORT_FOLLOWUP_PATTERN.fullmatch(user_input))
+
+
+def _is_pending_trip_followup(state: AgentState) -> bool:
+    clarification = state.get("trip_clarification") or {}
+    if clarification.get("action") != "discuss":
+        return False
+    user_input = str(state.get("user_input") or "").strip()
+    if not user_input or len(user_input) > 500 or is_unrelated_switch(user_input):
+        return False
+    return True
 
 
 def _build_guardrail_context(state: AgentState) -> str:
@@ -62,6 +79,17 @@ def _build_guardrail_context(state: AgentState) -> str:
     flight_query = state.get("flight_query")
     if flight_query:
         context_parts.append(f"Previous flight query: {flight_query}")
+
+    trip_clarification = state.get("trip_clarification") or {}
+    if trip_clarification:
+        context_parts.append(
+            "Pending trip discussion: "
+            f"phase={trip_clarification.get('phase')}, "
+            f"needed_fields={trip_clarification.get('needed_fields')}, "
+            f"question={trip_clarification.get('question')}"
+        )
+    if state.get("trip_brief"):
+        context_parts.append(f"Current trip brief: {state.get('trip_brief')}")
 
     history = state.get("history") or []
     if history:
@@ -85,17 +113,27 @@ def _build_guardrail_context(state: AgentState) -> str:
 def intent_guardrail_node(state: AgentState) -> AgentState:
     raise_if_progress_cancelled(state.get("progress_id"))
 
-    api_key = settings.openai_api_key
-    client = OpenAI(api_key=api_key) if api_key else None
     emit_progress(
         state.get("progress_id"),
         "checking_intent",
-        "Checking whether your request is flight-related...",
+        "Checking whether this is a flight, itinerary, or hotel request...",
     )
     raise_if_progress_cancelled(state.get("progress_id"))
 
     user_input = state["user_input"]
     guardrail_context = _build_guardrail_context(state)
+
+    # Trip confirmation ("yes") must win over a stale flight clarification follow-up.
+    if _is_pending_trip_followup(state):
+        logger.info(
+            "Intent guardrail accepted pending trip follow-up",
+            extra={"message_length": len(user_input)},
+        )
+        return {
+            **state,
+            "error_message": None,
+            "travel_intent": _merge_travel_intent(state, user_input, None),
+        }
 
     if _is_pending_clarification_followup(state):
         logger.info(
@@ -107,17 +145,36 @@ def intent_guardrail_node(state: AgentState) -> AgentState:
             "error_message": None
         }
 
+    if not settings.openai_enabled:
+        travel_intent = _merge_travel_intent(state, user_input, None)
+        if not any(travel_intent.values()):
+            return {
+                **state,
+                "error_message": (
+                    "I can help with flights, day-by-day itineraries, and hotel stays. "
+                    "Tell me where you want to go."
+                ),
+            }
+        return {**state, "error_message": None, "travel_intent": travel_intent}
+
     system_prompt = """
-You are an intent classification router for a flight booking system.
-Determine if the user's input is related to searching, booking, inquiring about, or modifying flight tickets.
-- Return true for: "Book a flight to Tokyo", "I need a flight tomorrow", "Are there any cheap tickets?", "I want to go to London".
-- Return true when the user gives a short answer to a pending flight clarification, such as "next week", "7 days", "any city", "suggest", "yes", "no", a city name, a date, or a budget.
-- Return false for general chit-chat, coding questions, math problems, hotel bookings, or unrelated topics (e.g., "Tell me a joke", "Write a Python script", "Hello").
-Use the previous flight context below only to decide whether the current input is a follow-up to an active flight search.
+You are an intent classification router for a travel assistant (flights, day-by-day itineraries, hotels).
+Decide wants_flights, wants_itinerary, and wants_hotels from natural language — do not rely on keyword lists.
+- wants_flights: searching/booking flights, "book the tickets", airfare, "will depart/fly from …", or continuing a flight search.
+- wants_itinerary: day-by-day plan, attractions, sightseeing, "plan a trip", vacation/getaway with places to visit.
+- wants_hotels: hotel/stay/accommodation search or booking.
+- A vacation / holiday / "somewhere warm for winter vacation" / full trip plan usually needs ALL THREE true unless the user clearly excludes one.
+- "Plan a 5-day London trip and book flight tickets and hotel" → all three true.
+- "I want to go to London" alone (no plan/stay wording) → typically wants_flights true only.
+- "Just hotels in Paris" → wants_hotels only.
+- Set all flags false for chit-chat, coding, math, or unrelated topics.
+- is_flight_related should be true when wants_flights is true or the user is answering a pending flight question.
+Use previous context to continue an active trip or flight conversation.
 """.strip()
 
+    client = get_llm_client()
     response = client.beta.chat.completions.parse(
-        model="gpt-5-nano", 
+        model=fast_model(),
         messages=[
             {"role": "system", "content": system_prompt},
             {"role": "system", "content": f"Previous flight context:\n{guardrail_context}"},
@@ -126,19 +183,50 @@ Use the previous flight context below only to decide whether the current input i
         response_format=IntentClassification
     )
 
-    is_flight_related = response.choices[0].message.parsed.is_flight_related
+    parsed = response.choices[0].message.parsed
+    travel_intent = _merge_travel_intent(state, user_input, parsed)
     logger.info(
         "Intent guardrail completed",
-        extra={"message_length": len(user_input), "is_flight_related": is_flight_related},
+        extra={"message_length": len(user_input), "travel_intent": travel_intent},
     )
 
-    if not is_flight_related:
+    if not any(travel_intent.values()):
         return {
             **state,
-            "error_message": "I'm your personal flight assistant; currently, I can only help you search for and book flights. Do you have any travel plans?"
+            "error_message": (
+                "I can help with flights, day-by-day itineraries, and hotel stays. "
+                "Tell me where you want to go."
+            ),
         }
-    
+
     return {
         **state,
-        "error_message": None
+        "error_message": None,
+        "travel_intent": travel_intent,
     }
+
+
+def _merge_travel_intent(state: AgentState, user_input: str, parsed: IntentClassification | None) -> dict:
+    """Prefer LLM intent. Sticky-OR previous so multi-turn trip planning does not drop flags.
+
+    Regex detect_trip_flags is emergency-only when the model did not run and nothing is known yet.
+    """
+    previous = state.get("travel_intent") or {}
+    if parsed is not None:
+        return {
+            "wants_flights": bool(
+                parsed.wants_flights or parsed.is_flight_related or previous.get("wants_flights")
+            ),
+            "wants_itinerary": bool(parsed.wants_itinerary or previous.get("wants_itinerary")),
+            "wants_hotels": bool(parsed.wants_hotels or previous.get("wants_hotels")),
+        }
+
+    # No model this turn (trip follow-up shortcut, or OpenAI disabled).
+    if any(previous.get(key) for key in ("wants_flights", "wants_itinerary", "wants_hotels")):
+        return {
+            "wants_flights": bool(previous.get("wants_flights")),
+            "wants_itinerary": bool(previous.get("wants_itinerary")),
+            "wants_hotels": bool(previous.get("wants_hotels")),
+        }
+    # Cold start without LLM: thin emergency heuristics only.
+    return detect_trip_flags(user_input)

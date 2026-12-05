@@ -266,7 +266,7 @@ def resolve_booking_url(session_id: str, result_set_id: str, flight_id: str) -> 
         return saved_booking_url
 
     logger.info(
-        "Lazy booking URL fetch started",
+        "Building Google Flights search link",
         extra={"session_id": session_id, "result_set_id": result_set_id, "flight_id": flight_id},
     )
     booking_url = fetch_booking_url_for_choice(choice, flight_query)

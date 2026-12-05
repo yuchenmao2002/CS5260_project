@@ -97,7 +97,17 @@ def raise_mapped_runtime_error(exc: Exception) -> NoReturn:
             ),
         )
 
-    raise exc
+    # Never leak unmapped exceptions as opaque MCP isError shells with no payload.
+    text = str(exc)
+    retryable = "timeout" in text.lower() or "temporar" in text.lower()
+    _raise_tool_error(
+        error_code="upstream_runtime_error",
+        mcp_code=INTERNAL_ERROR,
+        message=text or type(exc).__name__,
+        retryable=retryable,
+        details={"exception_type": type(exc).__name__},
+        remediation="Retry the request; if it persists, inspect flights-search logs.",
+    )
 
 
 def _raise_tool_error(

@@ -154,6 +154,8 @@ def _normalize_demo_leg(leg: dict) -> dict:
 
 def format_graph_flight(choice: dict, index: int) -> dict:
     """Convert a graph flight choice into the API response shape."""
+    from smartflight.agent.filter_flights import explore_url_for_choice
+
     legs = []
 
     outbound_flights = choice.get("flights") or []
@@ -183,12 +185,21 @@ def format_graph_flight(choice: dict, index: int) -> dict:
     elif len(legs) > 2:
         trip_type = "multi_city"
 
+    outbound_price = float(choice.get("price") or 0.0)
+    inbound_price = choice.get("price_2")
+    total_price = outbound_price
+    if inbound_price is not None:
+        total_price = outbound_price + float(inbound_price)
+
+    # Hotel-style: open a dated Google Flights search page, not airline checkout.
+    booking_url = _extract_booking_url(choice) or explore_url_for_choice(choice)
+
     return {
         "id": f"result-{index}",
-        "price": float(choice.get("price") or 0.0),
+        "price": total_price,
         "tripType": trip_type,
         "legs": legs,
-        "bookingUrl": _extract_booking_url(choice),
+        "bookingUrl": booking_url,
     }
 
 
@@ -204,5 +215,5 @@ def format_demo_flight(flight: dict) -> dict:
         "price": flight["price"],
         "tripType": trip_type,
         "legs": legs,
-        "bookingUrl": None,
+        "bookingUrl": flight.get("bookingUrl") or flight.get("booking_url"),
     }

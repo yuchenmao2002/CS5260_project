@@ -4,10 +4,11 @@ pydantic>=2.5.0
 langgraph>=0.0.26
 openai>=1.12.0
 anyio>=4.0
-mcp>=1.14.1
+mcp>=1.14.1,<2
 httpx>=0.28.1
 playwright>=1.52.0
 protobuf>=6.31.1
+primp>=0.15.0
 selectolax>=0.3.28
 typing-extensions>=4.12.0
 

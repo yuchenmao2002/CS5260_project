@@ -71,15 +71,50 @@ def _extract_script_text(html: str) -> str:
 def _get_rows_and_phase(
     payload: list[Any],
 ) -> tuple[list[Any], str]:
-    initial_rows = _safe_get(payload, 2, 0, default=[])
-    if isinstance(initial_rows, list) and initial_rows:
-        return initial_rows, "initial"
+    """Collect flight rows from best/other sections.
 
-    follow_up_rows = _safe_get(payload, 3, 0, default=[])
-    if isinstance(follow_up_rows, list) and follow_up_rows:
-        return follow_up_rows, "follow-up"
+    Google Flights currently places a short \"best flights\" list at payload[2][0]
+    and a longer \"other flights\" list at payload[3][0]. Either section may be
+    empty depending on the airport/response. Phase is always \"initial\" here;
+    ``search_follow_up_flights`` overrides it to \"follow-up\" after parsing.
+    """
 
-    return [], "initial"
+    best_rows = _safe_get(payload, 2, 0, default=[])
+    other_rows = _safe_get(payload, 3, 0, default=[])
+    best_list = best_rows if isinstance(best_rows, list) else []
+    other_list = other_rows if isinstance(other_rows, list) else []
+
+    merged: list[Any] = []
+    seen: set[str] = set()
+    for row in [*best_list, *other_list]:
+        key = _row_dedupe_key(row)
+        if key in seen:
+            continue
+        seen.add(key)
+        merged.append(row)
+    return merged, "initial"
+
+
+def _row_dedupe_key(row: Any) -> str:
+    """Stable-ish key so best/other sections do not double-count the same itinerary."""
+
+    if not isinstance(row, list):
+        return repr(row)
+    flight = _safe_get(row, 0)
+    price = _safe_get(row, 1, 0, 1)
+    kind = _safe_get(flight, 0) if isinstance(flight, list) else None
+    airlines = _safe_get(flight, 1) if isinstance(flight, list) else None
+    segments = _safe_get(flight, 2) if isinstance(flight, list) else None
+    segment_ids: list[str] = []
+    if isinstance(segments, list):
+        for segment in segments:
+            if not isinstance(segment, list):
+                continue
+            segment_ids.append(
+                f"{_safe_get(segment, 0)}-{_safe_get(segment, 1)}-"
+                f"{_safe_get(segment, 2)}-{_safe_get(segment, 3)}"
+            )
+    return f"{kind}|{price}|{airlines}|{'/'.join(segment_ids)}"
 
 
 def _parse_option(row: Any) -> FlightOption | None:

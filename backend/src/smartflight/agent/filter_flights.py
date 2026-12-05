@@ -2,20 +2,15 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import logging
-import os
-from time import perf_counter
+from urllib.parse import urlencode
 
 from smartflight.agent.state import AgentState, FlightInformation, FlightPreference, FlightQuery
-from smartflight.services.flights_mcp import FlightsMcpError, resolve_booking_urls
 from smartflight.logging_config import copy_request_context
 from smartflight.services.progress import emit_progress, is_progress_cancelled
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_MAX_BOOKING_URL_FETCH_CONCURRENCY = 5
-BOOKING_URL_FETCH_TIMEOUT_MS = int(os.getenv("SMARTFLIGHT_BOOKING_URL_FETCH_TIMEOUT_MS", "45000"))
-BOOKING_URL_FETCH_MAX_ATTEMPTS = 2
-DEFAULT_LANGUAGE = "en-US"
 DEFAULT_CURRENCY = "SGD"
 
 
@@ -80,99 +75,102 @@ def _segment_arrival(segment):
     return _segment_attr(segment, "arrival")
 
 
-def _build_booking_itinerary(choice: FlightInformation) -> dict | None:
-    if choice["trip"] == "round_trip":
-        itinerary = choice.get("selected_itinerary")
-        return dict(itinerary) if isinstance(itinerary, dict) else itinerary
+def google_flights_explore_url(
+    *,
+    from_airport: str,
+    to_airport: str,
+    departure_date: str | None,
+    return_date: str | None = None,
+    currency: str = DEFAULT_CURRENCY,
+    seat: str = "economy",
+    passengers: int = 1,
+) -> str:
+    """Deep-link to a real Google Flights search page (tfs-encoded, hotel-style)."""
+    if departure_date:
+        try:
+            from smartflight.agent.fast_flights import (
+                FlightQuery as FastFlightQuery,
+                Passengers,
+                create_query,
+            )
 
-    selected_leg = choice.get("selected_leg")
-    if not selected_leg:
-        return None
-    return {"legs": [selected_leg]}
+            legs = [
+                FastFlightQuery(
+                    date=departure_date,
+                    from_airport=from_airport,
+                    to_airport=to_airport,
+                )
+            ]
+            trip = "one-way"
+            if return_date:
+                legs.append(
+                    FastFlightQuery(
+                        date=return_date,
+                        from_airport=to_airport,
+                        to_airport=from_airport,
+                    )
+                )
+                trip = "round-trip"
+            query = create_query(
+                flights=legs,
+                seat=seat if seat in {"economy", "premium-economy", "business", "first"} else "economy",
+                trip=trip,  # type: ignore[arg-type]
+                passengers=Passengers(adults=max(1, int(passengers))),
+                language="en-US",
+                currency=currency,
+            )
+            return query.url()
+        except Exception:
+            logger.warning(
+                "Failed to build tfs Google Flights URL; falling back to q= link",
+                exc_info=True,
+            )
 
-
-def _build_booking_legs(choice: FlightInformation) -> list[dict[str, str]]:
-    legs = [
-        {
-            "date": choice["departure_date"],
-            "origin_airport": choice["from_airport"],
-            "destination_airport": choice["to_airport"],
-        }
-    ]
-    if choice["trip"] == "round_trip" and choice.get("return_date"):
-        legs.append(
-            {
-                "date": choice["return_date"],
-                "origin_airport": choice["to_airport"],
-                "destination_airport": choice["from_airport"],
-            }
+    if return_date:
+        text = (
+            f"Flights from {from_airport} to {to_airport} "
+            f"on {departure_date or ''} returning {return_date}"
         )
-    return legs
+    else:
+        text = f"Flights from {from_airport} to {to_airport} on {departure_date or ''}"
+    return "https://www.google.com/travel/flights?" + urlencode(
+        {"q": text.strip(), "hl": "en", "curr": currency}
+    )
 
 
-def _to_mcp_trip_type(trip: str) -> str:
-    return "round-trip" if trip == "round_trip" else "one-way"
-
-
-def _to_mcp_passengers(passengers: int) -> dict[str, int]:
-    return {
-        "adults": max(1, int(passengers)),
-        "children": 0,
-        "infants_in_seat": 0,
-        "infants_on_lap": 0,
-    }
+def explore_url_for_choice(
+    choice: FlightInformation,
+    currency: str = DEFAULT_CURRENCY,
+    *,
+    seat: str | None = None,
+    passengers: int | None = None,
+) -> str | None:
+    origin = choice.get("from_airport")
+    destination = choice.get("to_airport")
+    departure = choice.get("departure_date")
+    if not origin or not destination:
+        return None
+    return google_flights_explore_url(
+        from_airport=str(origin),
+        to_airport=str(destination),
+        departure_date=str(departure) if departure else None,
+        return_date=choice.get("return_date"),
+        currency=currency,
+        seat=seat or "economy",
+        passengers=passengers or 1,
+    )
 
 
 def _fetch_booking_url_for_choice(
     choice: FlightInformation,
     flight_query: FlightQuery,
 ) -> str | None:
-    itinerary = _build_booking_itinerary(choice)
-    if not itinerary:
-        return None
-
-    booking_urls: list[str] = []
-    for attempt in range(1, BOOKING_URL_FETCH_MAX_ATTEMPTS + 1):
-        try:
-            booking_urls = resolve_booking_urls(
-                itinerary=itinerary,
-                legs=_build_booking_legs(choice),
-                trip_type=_to_mcp_trip_type(choice["trip"]),
-                passengers=_to_mcp_passengers(flight_query["passengers"]),
-                seat=flight_query["seat_classes"],
-                language=DEFAULT_LANGUAGE,
-                currency=DEFAULT_CURRENCY,
-                timeout_seconds=max(1, BOOKING_URL_FETCH_TIMEOUT_MS // 1000),
-            )
-            break
-        except FlightsMcpError as exc:
-            logger.warning(
-                "Booking URL fetch attempt failed",
-                extra={
-                    "from_airport": choice["from_airport"],
-                    "to_airport": choice["to_airport"],
-                    "trip": choice["trip"],
-                    "retry_attempt": attempt,
-                    "operation": "resolve_booking_urls",
-                    "error_code": exc.code,
-                    "retryable": exc.retryable,
-                    "error_message": str(exc),
-                },
-            )
-            if attempt == BOOKING_URL_FETCH_MAX_ATTEMPTS:
-                return None
-    if not booking_urls:
-        logger.warning(
-            "Booking URL fetch returned no URLs",
-            extra={
-                "from_airport": choice["from_airport"],
-                "to_airport": choice["to_airport"],
-                "trip": choice["trip"],
-                "operation": "resolve_booking_urls",
-            },
-        )
-        return None
-    return booking_urls[0]
+    """Return a Google Flights search URL for this route/dates (not an airline checkout)."""
+    return explore_url_for_choice(
+        choice,
+        seat=str(flight_query.get("seat_classes") or "economy"),
+        passengers=int(flight_query.get("passengers") or 1),
+    )
 
 
 def _get_total_price(choice: FlightInformation) -> float:
@@ -379,9 +377,10 @@ def filter_flights_node(state: AgentState) -> AgentState:
             "No flight choices to filter",
             extra={"choices_count": 0, "filtered_count": 0},
         )
+        # Keep upstream search errors (do not wipe them to None).
         return {
             "flight_choices": [],
-            "error_message": None,
+            "error_message": state.get("error_message"),
         }
 
     try:

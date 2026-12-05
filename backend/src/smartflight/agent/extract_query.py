@@ -3,11 +3,11 @@ import logging
 import re
 from typing import Any, List, Literal, Optional
 
-from openai import OpenAI
 from pydantic import BaseModel
 
 from smartflight.agent.state import AgentState
 from smartflight.config import settings
+from smartflight.services.llm import chat_model, get_llm_client
 from smartflight.services.progress import emit_progress, raise_if_progress_cancelled
 
 logger = logging.getLogger(__name__)
@@ -232,11 +232,25 @@ def _build_clarification(
 
 def extract_query_node(state: AgentState) -> AgentState:
     raise_if_progress_cancelled(state.get("progress_id"))
+    intent = state.get("travel_intent")
+    if isinstance(intent, dict) and intent.get("wants_flights") is False:
+        # Drop stale flight clarification so a confirmed hotel/itinerary brief is not blocked.
+        return {"clarification": None}
 
-    api_key = settings.openai_api_key
-    client = OpenAI(api_key=api_key) if api_key else None
-    if not client:
-        raise ValueError("OPENAI_API_KEY not set")
+    from smartflight.services.trip_flight_bridge import enrich_flight_state_from_trip
+
+    try:
+        extracted = _extract_query_impl(state)
+    except Exception:
+        logger.warning("Flight query extraction failed; seeding from trip brief if possible", exc_info=True)
+        extracted = {}
+    return enrich_flight_state_from_trip(state, extracted)
+
+
+def _extract_query_impl(state: AgentState) -> dict:
+    if not settings.openai_enabled:
+        raise ValueError("DEEPSEEK_API_KEY not set")
+    client = get_llm_client()
 
     emit_progress(
         state.get("progress_id"),
@@ -290,7 +304,7 @@ Extraction rules:
     - If there is a pending destination_choice clarification and the user asks you to suggest/recommend/choose destinations, choose 3-5 suitable concrete destination airport codes yourself and put them in to_airports.
    - Never return more than 5 destination codes.
 3. trip: Infer from context. Keywords like "round trip", "return", or "come back" mean round_trip. Phrases that mean staying or traveling for a few days imply round-trip/holiday duration intent and should set holiday_duration_intent=true.
-4. departure_date: If not mentioned, leave null and set departure_date_source="missing". Format: YYYY-MM-DD. Coarse dates are acceptable because the assistant asks "roughly when": "next month" means the first day of next month, "in June" means June 1 of the current year, and "next Friday" means the next calendar Friday after today.
+4. departure_date: If not mentioned, leave null and set departure_date_source="missing". Format: YYYY-MM-DD. Coarse dates are acceptable because the assistant asks "roughly when": "next month" means the first day of next month, "in June" means June 1 of the current year, and "next Friday" means the next calendar Friday after today. Relative dates are explicit too: "after two weeks", "in two weeks", and "两周后" mean 14 days after today; "after N weeks" means N times 7 days after today; "after N months" means N calendar months after today. Set departure_date_source="explicit" for those.
 5. return_date: Set this when the user gives either an explicit return date or a stay duration such as "stay for 7 days" / "for 1 week". If a stay duration is provided, compute return_date from the merged departure_date. Do not ask for duration again after it was provided.
 6. seat_classes: If not specified, return "economy".
 7. passengers: If not specified, default to 1.
@@ -305,7 +319,7 @@ Return the fully merged final query state.
     logger.debug("[extract_query] user_input: %s", user_input)
 
     response = client.beta.chat.completions.parse(
-        model="gpt-5-mini",
+        model=chat_model(),
         messages=[
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_input},

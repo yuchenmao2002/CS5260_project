@@ -1,11 +1,14 @@
 import { FlightFilters } from './FlightFilters'
-import type { FlightOption, FilterTag } from '../types'
+import { TripResults } from './TripResults'
+import type { FilterTag, FlightOption, HotelStay, ItineraryPlan } from '../types'
 
 interface ChatMessageProps {
   messageId?: string
   role: 'user' | 'assistant'
   content: string
   flights?: FlightOption[]
+  hotels?: HotelStay[]
+  itinerary?: ItineraryPlan
   resultSetId?: string
   descriptionOfRecommendation?: string
   filtersRef?: React.Ref<HTMLDivElement>
@@ -19,6 +22,8 @@ export function ChatMessage({
   role,
   content,
   flights,
+  hotels,
+  itinerary,
   resultSetId,
   descriptionOfRecommendation,
   filtersRef,
@@ -27,6 +32,33 @@ export function ChatMessage({
   bookingState,
 }: ChatMessageProps) {
   const hasFlights = Boolean(flights && flights.length > 0)
+  const hasTrip = Boolean(itinerary || (hotels && hotels.length > 0))
+
+  if (hasTrip) {
+    return (
+      <div className={`message ${role}`}>
+        <div className="bubble">
+          <p>{content}</p>
+        </div>
+        <TripResults itinerary={itinerary} hotels={hotels} />
+        {hasFlights ? (
+          <div className="message-flights-block" ref={filtersRef}>
+            <FlightFilters
+              flights={flights!}
+              onToggleTag={onToggleTag}
+              bookingState={bookingState}
+              onBookFlight={messageId ? (flight) => onBookFlight?.(messageId, resultSetId, flight) : undefined}
+            />
+          </div>
+        ) : null}
+        {descriptionOfRecommendation ? (
+          <div className="bubble">
+            <p>{descriptionOfRecommendation}</p>
+          </div>
+        ) : null}
+      </div>
+    )
+  }
 
   return (
     <div className={`message ${role}`}>

@@ -10,17 +10,31 @@ DEMO_TRIGGERS = frozenset({"demo", "show demo", "test flights", "show sample", "
 
 def _mock_flights(intent: dict) -> list[dict]:
     """Return mock flight data for demo/testing before API integration."""
+    from urllib.parse import urlencode
+
     flight_query = intent.get("flight_query") or {}
     origin = flight_query.get("from_airport", "SIN")
     
     to_airports = flight_query.get("to_airports", [])
     destination = to_airports[0] if to_airports else "TYO"
-    
-    return [
+    departure_date = flight_query.get("departure_date") or ""
+    return_date = flight_query.get("return_date")
+    if return_date:
+        explore_q = (
+            f"Flights from {origin} to {destination} "
+            f"on {departure_date} returning {return_date}"
+        )
+    else:
+        explore_q = f"Flights from {origin} to {destination} on {departure_date}".strip()
+    explore_url = "https://www.google.com/travel/flights?" + urlencode(
+        {"q": explore_q, "hl": "en", "curr": "SGD"}
+    )
+
+    flights = [
         {
             "id": "demo-1",
             "price": 420.0,
-            "bookingUrl": "https://www.singaporeair.com",
+            "bookingUrl": explore_url,
             "legs": [{
                 "airlineCode": "SQ",
                 "departure": f"{origin} 08:00",
@@ -33,6 +47,7 @@ def _mock_flights(intent: dict) -> list[dict]:
         {
             "id": "demo-2",
             "price": 385.0,
+            "bookingUrl": explore_url,
             "legs": [{
                 "airlineCode": "CX",
                 "departure": f"{origin} 14:20",
@@ -45,6 +60,7 @@ def _mock_flights(intent: dict) -> list[dict]:
         {
             "id": "demo-3",
             "price": 198.0,
+            "bookingUrl": explore_url,
             "legs": [{
                 "airlineCode": "TR",
                 "departure": f"{origin} 23:55",
@@ -57,6 +73,7 @@ def _mock_flights(intent: dict) -> list[dict]:
         {
             "id": "demo-4",
             "price": 310.0,
+            "bookingUrl": explore_url,
             "legs": [{
                 "airlineCode": "JL",
                 "departure": f"{origin} 06:30",
@@ -69,6 +86,7 @@ def _mock_flights(intent: dict) -> list[dict]:
         {
             "id": "demo-5",
             "price": 165.0,
+            "bookingUrl": explore_url,
             "legs": [{
                 "airlineCode": "AK",
                 "departure": f"{origin} 12:00",
@@ -81,6 +99,7 @@ def _mock_flights(intent: dict) -> list[dict]:
         {
             "id": "demo-6",
             "price": 455.0,
+            "bookingUrl": explore_url,
             "legs": [{
                 "airlineCode": "EK",
                 "departure": f"{origin} 09:15",
@@ -275,6 +294,9 @@ def _mock_flights(intent: dict) -> list[dict]:
             ]
         }
     ]
+    for flight in flights:
+        flight.setdefault("bookingUrl", explore_url)
+    return flights
 
 
 def is_demo_trigger(message: str) -> bool:
@@ -284,13 +306,17 @@ def is_demo_trigger(message: str) -> bool:
 
 
 def get_flights(intent: dict, use_demo: bool = False) -> list[dict]:
+    """Return mock flights only when the user explicitly asks for a demo.
+
+    Never inject mocks as a silent substitute for live MCP results — those prices
+    and schedules are fake and break Book Now.
     """
-    Return flight results. Placeholder - real API integration will be added later.
-    When use_demo=True, returns mock data for demo/testing.
-    """
-    if use_demo:
-        flights = _mock_flights(intent)
-        logger.info("Demo flight search completed", extra={"results_count": len(flights)})
-        return flights
-    logger.info("Demo flight search skipped", extra={"results_count": 0})
-    return []
+    if not use_demo:
+        logger.info("Demo flight search skipped", extra={"results_count": 0})
+        return []
+    flights = _mock_flights(intent)
+    logger.info(
+        "Demo flight search completed",
+        extra={"results_count": len(flights), "forced": False},
+    )
+    return flights
