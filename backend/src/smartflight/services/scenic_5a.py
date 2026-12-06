@@ -224,7 +224,9 @@ def search_scenic_5a(brief: dict, *, limit: int = 20) -> list[dict]:
                 },
             }
         )
-    # Prefer local cached geo/wiki; only fill gaps optionally without blocking.
+    # Prefer local cached geo/wiki; fill remaining gaps via Wikipedia entity resolve.
+    _apply_local_geo(cards)
+    _enrich_cards_with_wikipedia(cards)
     _apply_local_geo(cards)
     return cards
 
@@ -303,7 +305,7 @@ def _load_catalog() -> list[dict]:
 
 
 def _apply_local_geo(cards: list[dict]) -> None:
-    """No live web enrichment on the query path — only normalize existing local fields."""
+    """Normalize map links from coordinates already present on the card."""
     for card in cards:
         if card.get("latitude") is not None and card.get("longitude") is not None and not card.get("mapUrl"):
             lat, lon = card["latitude"], card["longitude"]
@@ -312,6 +314,30 @@ def _apply_local_geo(cards: list[dict]) -> None:
             )
             card["mapLinkKind"] = "coordinate"
             card["geoStatus"] = "resolved"
+
+
+def _enrich_cards_with_wikipedia(cards: list[dict]) -> None:
+    """Fill missing wikiUrl / coordinates for local-catalog 5A cards."""
+    try:
+        from smartflight.services.wikipedia_entity import (
+            apply_wiki_entity_to_card,
+            resolve_wikipedia_entity,
+        )
+    except Exception:
+        logger.warning("Wikipedia enrich unavailable", exc_info=True)
+        return
+
+    for index, card in enumerate(cards):
+        if card.get("wikiUrl") and card.get("latitude") is not None and card.get("longitude") is not None:
+            continue
+        name = str(card.get("name") or "").strip()
+        if not name:
+            continue
+        try:
+            match = resolve_wikipedia_entity(name, region=card.get("region"))
+            cards[index] = apply_wiki_entity_to_card(card, match)
+        except Exception:
+            logger.info("Wikipedia enrich failed for %s", name, exc_info=True)
 
 
 def _outcome_card(

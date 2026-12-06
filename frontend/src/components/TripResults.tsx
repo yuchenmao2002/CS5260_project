@@ -1,9 +1,15 @@
-import type { AttractionPlace, HotelStay, ItineraryPlan } from '../types'
+import { FlightFilters } from './FlightFilters'
+import type { AttractionPlace, FilterTag, FlightOption, HotelStay, ItineraryPlan } from '../types'
 
 interface TripResultsProps {
   itinerary?: ItineraryPlan
   hotels?: HotelStay[]
   attractions?: AttractionPlace[]
+  flights?: FlightOption[]
+  filtersRef?: React.Ref<HTMLDivElement>
+  onToggleTag?: (tag: FilterTag, isActive: boolean) => void
+  onBookFlight?: (flight: FlightOption) => void
+  bookingState?: Record<string, boolean>
 }
 
 function formatWhen(value?: string | null) {
@@ -54,6 +60,36 @@ function attractionModeLabel(place: AttractionPlace) {
   }
   const when = formatWhen(place.searchedAt)
   return when ? `景点信息 · ${when}` : '景点信息'
+}
+
+function flightModeLabel(flights: FlightOption[]) {
+  const first = flights[0]
+  if (!first) return '航班'
+  if (first.quoteStatus === 'live_quote' || first.dataMode === 'live_flight_quote') {
+    return '实时报价'
+  }
+  if (first.quoteStatus === 'historical_reference' || first.dataMode === 'flight_historical_reference') {
+    return '历史参考价'
+  }
+  if (
+    first.quoteStatus === 'unavailable' ||
+    first.dataMode === 'flight_unavailable' ||
+    first.dataMode === 'flight_search_entry' ||
+    first.quoteStatus === 'search_entry'
+  ) {
+    return '预订入口'
+  }
+  return '航班结果'
+}
+
+function flightSectionTitle(flights: FlightOption[]) {
+  const first = flights[0]
+  const origin = first?.outboundOrigin || first?.fromAirport
+  const destination = first?.outboundDestination || first?.toAirport
+  if (origin && destination) {
+    return `${origin} → ${destination} 机票`
+  }
+  return 'Flights'
 }
 
 function formatPrice(hotel: HotelStay) {
@@ -118,7 +154,16 @@ function looksChinese(plan: ItineraryPlan) {
   return /[\u4e00-\u9fff]/.test(sample)
 }
 
-export function TripResults({ itinerary, hotels, attractions }: TripResultsProps) {
+export function TripResults({
+  itinerary,
+  hotels,
+  attractions,
+  flights,
+  filtersRef,
+  onToggleTag,
+  onBookFlight,
+  bookingState,
+}: TripResultsProps) {
   const mapAttractions = (attractions || []).filter(
     (item) =>
       item.geoStatus === 'resolved' &&
@@ -318,6 +363,21 @@ export function TripResults({ itinerary, hotels, attractions }: TripResultsProps
               </article>
             ))}
           </div>
+        </section>
+      ) : null}
+
+      {flights && flights.length > 0 ? (
+        <section className="trip-card trip-card-flights" aria-label="Flights" ref={filtersRef}>
+          <div className="trip-card-header">
+            <h3>{flightSectionTitle(flights)}</h3>
+            <span>{flightModeLabel(flights)}</span>
+          </div>
+          <FlightFilters
+            flights={flights}
+            onToggleTag={onToggleTag}
+            bookingState={bookingState}
+            onBookFlight={onBookFlight}
+          />
         </section>
       ) : null}
     </div>

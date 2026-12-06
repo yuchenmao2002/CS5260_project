@@ -1,4 +1,3 @@
-import { FlightFilters } from './FlightFilters'
 import { TripResults } from './TripResults'
 import type { AttractionPlace, FilterTag, FlightOption, HotelStay, ItineraryPlan } from '../types'
 
@@ -33,61 +32,39 @@ export function ChatMessage({
   onBookFlight,
   bookingState,
 }: ChatMessageProps) {
-  const hasFlights = Boolean(flights && flights.length > 0)
-  const hasTrip = Boolean(
-    itinerary || (hotels && hotels.length > 0) || (attractions && attractions.length > 0),
+  const hasResults = Boolean(
+    itinerary ||
+      (hotels && hotels.length > 0) ||
+      (attractions && attractions.length > 0) ||
+      (flights && flights.length > 0),
   )
-
-  if (hasTrip) {
-    return (
-      <div className={`message ${role}`}>
-        <div className="bubble">
-          <p>{content}</p>
-        </div>
-        <TripResults itinerary={itinerary} hotels={hotels} attractions={attractions} />
-        {hasFlights ? (
-          <div className="message-flights-block" ref={filtersRef}>
-            <FlightFilters
-              flights={flights!}
-              onToggleTag={onToggleTag}
-              bookingState={bookingState}
-              onBookFlight={messageId ? (flight) => onBookFlight?.(messageId, resultSetId, flight) : undefined}
-            />
-          </div>
-        ) : null}
-        {descriptionOfRecommendation ? (
-          <div className="bubble">
-            <p>{descriptionOfRecommendation}</p>
-          </div>
-        ) : null}
-      </div>
-    )
-  }
 
   return (
     <div className={`message ${role}`}>
-      {hasFlights ? (
-        <>
-          <div className="message-flights-block" ref={filtersRef}>
-            <FlightFilters
-              flights={flights!}
-              content={content}
-              onToggleTag={onToggleTag}
-              bookingState={bookingState}
-              onBookFlight={messageId ? (flight) => onBookFlight?.(messageId, resultSetId, flight) : undefined}
-            />
-          </div>
-          {descriptionOfRecommendation ? (
-            <div className="bubble">
-              <p>{descriptionOfRecommendation}</p>
-            </div>
-          ) : null}
-        </>
-      ) : (
+      {content?.trim() ? (
         <div className="bubble">
           <p>{content}</p>
         </div>
-      )}
+      ) : null}
+      {hasResults ? (
+        <TripResults
+          itinerary={itinerary}
+          hotels={hotels}
+          attractions={attractions}
+          flights={flights}
+          filtersRef={filtersRef}
+          onToggleTag={onToggleTag}
+          bookingState={bookingState}
+          onBookFlight={
+            messageId ? (flight) => onBookFlight?.(messageId, resultSetId, flight) : undefined
+          }
+        />
+      ) : null}
+      {descriptionOfRecommendation ? (
+        <div className="bubble">
+          <p>{descriptionOfRecommendation}</p>
+        </div>
+      ) : null}
     </div>
   )
 }

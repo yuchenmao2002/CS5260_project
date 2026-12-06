@@ -1,4 +1,3 @@
-import { getFlightRouteLabel } from '../utils/flightRoute'
 import { useEffect, useState } from 'react'
 import type { FlightOption, FlightLeg } from '../types'
 import { getAirlineInfo } from '../utils/airlines'
@@ -261,14 +260,12 @@ export function FlightCard({ flight, isBooking = false, onBook }: FlightCardProp
             onClick={() => onBook?.(flight)}
             disabled={isBooking}
             title={
-              isBooking
-                ? `Re-checking ${getFlightRouteLabel(flight)}`
-                : bookingHost
-                  ? `Verify price, then search on ${bookingHost}`
-                  : 'Verify price, then open Google Flights search'
+              bookingHost
+                ? `Open Google Flights search on ${bookingHost}`
+                : 'Open Google Flights search'
             }
           >
-            <span>{isBooking ? 'Checking...' : 'Book Now'}</span>
+            <span>Book Now</span>
           </button>
         </div>
       </div>

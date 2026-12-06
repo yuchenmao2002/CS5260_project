@@ -89,6 +89,22 @@
       "longitude": 120.148,
       "coordinateRole": "representative",
       "mapUrl": "https://www.openstreetmap.org/?mlat=30.242&mlon=120.148#map=13/30.242/120.148"
+    },
+    "丽江古城": {
+      "wikiUrl": "https://zh.wikipedia.org/wiki/%E4%B8%BD%E6%B1%9F%E5%8F%A4%E5%9F%8E",
+      "wikipediaTitle": "丽江古城",
+      "latitude": 26.87972222,
+      "longitude": 100.22694444,
+      "coordinateRole": "representative",
+      "mapUrl": "https://www.openstreetmap.org/?mlat=26.87972222&mlon=100.22694444#map=15/26.87972222/100.22694444"
+    },
+    "玉龙雪山": {
+      "wikiUrl": "https://zh.wikipedia.org/wiki/%E7%8E%89%E9%BE%99%E9%9B%AA%E5%B1%B1",
+      "wikipediaTitle": "玉龙雪山",
+      "latitude": 27.09833333,
+      "longitude": 100.175,
+      "coordinateRole": "representative",
+      "mapUrl": "https://www.openstreetmap.org/?mlat=27.09833333&mlon=100.175#map=12/27.09833333/100.175"
     }
   }
 }

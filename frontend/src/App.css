@@ -231,14 +231,12 @@
   align-self: flex-start;
 }
 
-.message-flights-block + .bubble {
-  margin-top: 1rem;
+.trip-card-flights .flight-filters-wrapper {
+  margin-top: 0.5rem;
 }
 
-.message-flights-block {
-  width: 100%;
-  align-self: stretch;
-  margin-top: 1rem;
+.trip-card-flights .flight-results-intro {
+  display: none;
 }
 
 .bubble {

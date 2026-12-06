@@ -24,7 +24,8 @@ DEFAULT_MAX_ROUND_TRIP_OUTBOUNDS = 5
 
 _CN_AIRPORTS = {
     "PEK", "PKX", "PVG", "SHA", "CAN", "SZX", "CTU", "TFU", "CKG", "HGH",
-    "XIY", "NKG", "WUH", "KMG", "KWL", "XMN", "SYX", "DYG", "TNA", "CGO",
+    "XIY", "NKG", "WUH", "KMG", "KWL", "LJG", "XMN", "SYX", "DYG", "TNA", "CGO",
+    "URC", "HAK", "NGB", "FOC", "CSX", "TAO", "SHE", "DLC", "HRB",
 }
 
 
@@ -124,7 +125,8 @@ def _flight_search_entry(flight_query: FlightQuery) -> list[FlightInformation]:
     departure = flight_query.get("departure_date")
     return_date = flight_query.get("return_date") if flight_query.get("trip") == "round_trip" else None
     passengers = int(flight_query.get("passengers") or 1)
-    seat = flight_query.get("seat_class") or "economy"
+    seat = flight_query.get("seat_class") or flight_query.get("seat_classes") or "economy"
+    currency = _query_currency(str(origin), str(destination)) if origin and destination else "CNY"
     url = google_flights_explore_url(
         from_airport=str(origin),
         to_airport=str(destination),
@@ -132,6 +134,7 @@ def _flight_search_entry(flight_query: FlightQuery) -> list[FlightInformation]:
         return_date=str(return_date) if return_date else None,
         seat=str(seat),
         passengers=passengers,
+        currency=currency,
     )
     trip = flight_query.get("trip") or "one_way"
     return [
@@ -579,6 +582,63 @@ def _search_round_trip_route(
                 }
             )
 
+    # If return-leg selection failed (missing TFU tokens / parse errors), still surface
+    # outbound candidates from the live protobuf API instead of falling to unavailable.
+    if not flight_choices:
+        for outbound_option in outbound_candidates:
+            outbound_flights = outbound_option.flights or []
+            if not outbound_flights:
+                continue
+            try:
+                price = float(outbound_option.price)
+            except (TypeError, ValueError):
+                continue
+            if price <= 0:
+                continue
+            flight_choices.append(
+                {
+                    "trip": "round_trip",
+                    "from_airport": from_airport,
+                    "to_airport": to_airport,
+                    "outbound_origin": from_airport,
+                    "outbound_destination": to_airport,
+                    "return_origin": to_airport,
+                    "return_destination": from_airport,
+                    "departure_date": departure_date,
+                    "return_date": return_date,
+                    "booking_url": None,
+                    "outbound_selection_handle": None,
+                    "selected_leg": None,
+                    "selected_itinerary": None,
+                    "is_direct": len(outbound_flights) == 1,
+                    "airlines": list(outbound_option.airlines),
+                    "price": price,
+                    "price_2": None,
+                    "currency": currency,
+                    "priceBasis": "per_person",
+                    "priceCovers": "round_trip_estimate",
+                    "roundTripComplete": False,
+                    "duration": _wall_clock_minutes(outbound_flights),
+                    "duration_flight_only": sum(int(f.duration or 0) for f in outbound_flights),
+                    "flights": outbound_flights,
+                    "is_direct_2": None,
+                    "airlines_2": None,
+                    "duration_2": None,
+                    "flights_2": None,
+                    "summary": (
+                        f"Outbound candidate {from_airport}→{to_airport}; "
+                        "listed price is Google Flights round-trip estimate before return selection."
+                    ),
+                    "evidence": {
+                        "source": "google_flights_api",
+                        "currency_requested": currency,
+                        "outbound_list_price": outbound_option.price,
+                        "round_trip_complete": False,
+                        "outbound_segments": _segment_evidence(outbound_flights),
+                    },
+                }
+            )
+
     logger.info(
         "Completed round-trip route search: %s, outbound_options=%d, combinations=%d, elapsed=%.2fs",
         route_label,
@@ -876,6 +936,10 @@ def search_flights_node(state: AgentState) -> AgentState:
             }
 
         emit_progress(progress_id, "searching_flights", "Searching live flight options...")
+        # Normalize slots so parallel city-airport expansion cannot KeyError into unavailable.
+        flight_query = dict(flight_query)
+        flight_query.setdefault("seat_classes", flight_query.get("seat_class") or "economy")
+        flight_query.setdefault("passengers", 1)
         if trip == "one_way":
             flight_choices = search_one_way(flight_query, progress_id=progress_id)
         else:

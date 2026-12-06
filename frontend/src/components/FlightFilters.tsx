@@ -24,8 +24,11 @@ function isSearchEntry(flight: FlightOption) {
   return (
     flight.dataMode === 'flight_search_entry' ||
     flight.dataMode === 'flight_page_reference' ||
+    flight.dataMode === 'flight_unavailable' ||
     flight.quoteStatus === 'search_entry' ||
-    (flight.quoteStatus === 'estimated' && (!flight.legs || flight.legs.length === 0))
+    flight.quoteStatus === 'unavailable' ||
+    (flight.quoteStatus === 'estimated' && (!flight.legs || flight.legs.length === 0)) ||
+    (!flight.legs || flight.legs.length === 0)
   )
 }
 

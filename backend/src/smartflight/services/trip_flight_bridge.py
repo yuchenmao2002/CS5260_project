@@ -68,6 +68,8 @@ CITY_AIRPORTS: dict[str, list[str]] = {
     "昆明": ["KMG"],
     "Guilin": ["KWL"],
     "桂林": ["KWL"],
+    "Lijiang": ["LJG"],
+    "丽江": ["LJG"],
     "Zhangjiajie": ["DYG"],
     "张家界": ["DYG"],
     "Xiamen": ["XMN"],

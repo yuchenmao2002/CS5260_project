@@ -3,8 +3,8 @@ import { ChatMessage } from './components/ChatMessage'
 import { UserPanel } from './components/UserPanel'
 import './App.css'
 import type { AttractionPlace, ChatProgressStage, FilterTag, FlightOption, HotelStay, ItineraryPlan } from './types'
-import { fetchBookingUrl, sendChatMessageStream } from './api'
-import { getFlightRouteLabel } from './utils/flightRoute'
+import { sendChatMessageStream } from './api'
+import { getFlightRouteLabel, googleFlightsSearchUrl } from './utils/flightRoute'
 import {
   GUEST_ID,
   getProfile,
@@ -87,7 +87,6 @@ export default function App() {
   const [loadingElapsedSeconds, setLoadingElapsedSeconds] = useState(0)
   const [activeTags, setActiveTags] = useState<FilterTag[]>([])
   const [userLocation, setUserLocation] = useState<string | undefined>(undefined)
-  const [bookingFlightIds, setBookingFlightIds] = useState<Record<string, boolean>>({})
   const [profiles, setProfiles] = useState<UserProfile[]>(() => loadProfiles())
   const [activeUserId, setActiveUserId] = useState<string>(() => loadActiveUserId())
   const [attachPreferences, setAttachPreferences] = useState(true)
@@ -110,7 +109,6 @@ export default function App() {
     sessionIdRef.current = createSessionId()
     setMessages([])
     setActiveTags([])
-    setBookingFlightIds({})
     setPrefsUsedThisChat(false)
     setLoading(false)
     setLoadingMessage(null)
@@ -193,61 +191,15 @@ export default function App() {
     setMessages(prev => [...prev, { id: createMessageId(), role: 'assistant', content }])
   }
 
-  const cacheBookingUrl = (messageId: string, flightId: string, bookingUrl: string) => {
-    setMessages(prev =>
-      prev.map(message => {
-        if (message.id !== messageId || !message.flights) {
-          return message
-        }
-
-        return {
-          ...message,
-          flights: message.flights.map(flight =>
-            flight.id === flightId ? { ...flight, bookingUrl } : flight,
-          ),
-        }
-      }),
-    )
-  }
-
-  const handleBookFlight = async (messageId: string, resultSetId: string | undefined, flight: FlightOption) => {
-    const bookingKey = `${messageId}:${flight.id}`
-    const routeLabel = getFlightRouteLabel(flight)
-
-    if (!resultSetId) {
-      appendAssistantMessage(`Error verifying flight ${routeLabel}: missing result set reference`)
+  const handleBookFlight = (_messageId: string, _resultSetId: string | undefined, flight: FlightOption) => {
+    const url = flight.bookingUrl || googleFlightsSearchUrl(flight)
+    if (!url) {
+      appendAssistantMessage(
+        `Unable to open Google Flights for ${getFlightRouteLabel(flight)}: missing search link.`,
+      )
       return
     }
-
-    appendAssistantMessage(
-      `Re-checking ${routeLabel} availability and price before opening Google Flights...`,
-    )
-    setBookingFlightIds(prev => ({ ...prev, [bookingKey]: true }))
-
-    try {
-      const result = await fetchBookingUrl({
-        session_id: sessionIdRef.current,
-        result_set_id: resultSetId,
-        flight_id: flight.id,
-        expected_price: flight.price,
-      })
-
-      cacheBookingUrl(messageId, flight.id, result.bookingUrl)
-      window.open(result.bookingUrl, '_blank', 'noopener,noreferrer')
-    } catch (err) {
-      const detail = err instanceof Error ? err.message : 'Request failed'
-      appendAssistantMessage(
-        detail.includes('重新选择') || detail.toLowerCase().includes('reselect') || detail.toLowerCase().includes('price changed')
-          ? detail
-          : `Booking stopped for ${routeLabel}: ${detail}`,
-      )
-    } finally {
-      setBookingFlightIds(prev => {
-        const next = { ...prev }
-        delete next[bookingKey]
-        return next
-      })
-    }
+    window.open(url, '_blank', 'noopener,noreferrer')
   }
 
   const sendMessage = async () => {
@@ -360,13 +312,6 @@ export default function App() {
               filtersRef={i === messages.length - 1 ? filtersRef : undefined}
               onToggleTag={handleToggleTag}
               onBookFlight={handleBookFlight}
-              bookingState={
-                Object.fromEntries(
-                  Object.entries(bookingFlightIds)
-                    .filter(([key]) => key.startsWith(`${m.id}:`))
-                    .map(([key, value]) => [key.slice(m.id.length + 1), value]),
-                )
-              }
             />
           ))}
           {loading && (
