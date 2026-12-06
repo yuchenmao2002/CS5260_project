@@ -150,7 +150,7 @@ def _llm_recommend(
     language: str,
     user_message: str | None,
 ) -> list[dict[str, Any]]:
-    if not settings.openai_enabled:
+    if not settings.llm_enabled:
         return []
     try:
         from smartflight.services.llm import chat_model, get_llm_client

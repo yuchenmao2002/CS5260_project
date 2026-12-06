@@ -6,12 +6,19 @@ function airportCodeFromTimestamp(value: string) {
 }
 
 export function getFlightRouteLabel(flight: FlightOption) {
-  const firstLeg = flight.legs[0]
-  const lastLeg = flight.legs[flight.legs.length - 1]
+  // Prefer explicit outbound endpoints — never derive outbound dest from return arrival.
+  const outboundOrigin =
+    flight.outboundOrigin ||
+    flight.fromAirport ||
+    (flight.legs[0] ? airportCodeFromTimestamp(flight.legs[0].departure) : null)
+  const outboundDestination =
+    flight.outboundDestination ||
+    flight.toAirport ||
+    (flight.legs[0] ? airportCodeFromTimestamp(flight.legs[0].arrival) : null)
 
-  if (!firstLeg || !lastLeg) {
-    return flight.id
+  if (outboundOrigin && outboundDestination) {
+    return `${outboundOrigin} -> ${outboundDestination}`
   }
 
-  return `${airportCodeFromTimestamp(firstLeg.departure)} -> ${airportCodeFromTimestamp(lastLeg.arrival)}`
+  return flight.id
 }

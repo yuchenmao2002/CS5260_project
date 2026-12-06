@@ -174,9 +174,12 @@ def _fetch_booking_url_for_choice(
 
 
 def _get_total_price(choice: FlightInformation) -> float:
-    if choice["trip"] == "one_way":
-        return float(choice["price"])
-    return float(choice["price"]) + float(choice["price_2"] or 0.0)
+    # Live round-trip combinations store the full total in `price`.
+    if choice.get("price_2") is None:
+        return float(choice.get("price") or 0.0)
+    if choice.get("quoteStatus") in {"live_quote", "quoted"} or choice.get("dataMode") == "live_flight_quote":
+        return float(choice.get("price") or 0.0)
+    return float(choice.get("price") or 0.0) + float(choice.get("price_2") or 0.0)
 
 
 def _get_total_duration(choice: FlightInformation) -> int:
@@ -393,9 +396,27 @@ def filter_flights_node(state: AgentState) -> AgentState:
             },
         )
 
-        filtered_choices = [
-            choice for choice in flight_choices if _matches_preferences(choice, flight_preference)
+        # Page-scrape reference / search-entry cards skip preference filters (no full legs).
+        search_entries = [
+            choice
+            for choice in flight_choices
+            if choice.get("dataMode")
+            in {
+                "flight_search_entry",
+                "flight_page_reference",
+                "flight_budget_estimate",
+                "flight_historical_reference",
+                "flight_unavailable",
+            }
+            or choice.get("quoteStatus")
+            in {"search_entry", "estimated", "historical_reference", "unavailable"}
         ]
+        live_choices = [choice for choice in flight_choices if choice not in search_entries]
+        filtered_choices = [
+            choice for choice in live_choices if _matches_preferences(choice, flight_preference)
+        ]
+        if not filtered_choices and search_entries:
+            return {"flight_choices": search_entries, "error_message": None}
         if not filtered_choices:
             logger.warning(
                 "No matching flights after preference filters",
@@ -405,6 +426,14 @@ def filter_flights_node(state: AgentState) -> AgentState:
                     "trip": flight_query.get("trip"),
                 },
             )
+            # Prefer a Google Flights entry over an empty wall when we still have route/date.
+            if flight_query.get("from_airport") and flight_query.get("to_airports"):
+                from smartflight.agent.search_flights import _flight_search_entry
+
+                return {
+                    "flight_choices": _flight_search_entry(flight_query),
+                    "error_message": None,
+                }
             return {"flight_choices": [], "error_message": None}
 
         prices = [_get_total_price(choice) for choice in filtered_choices]

@@ -1,9 +1,19 @@
 import { useState, useRef, useEffect } from 'react'
 import { ChatMessage } from './components/ChatMessage'
+import { UserPanel } from './components/UserPanel'
 import './App.css'
-import type { ChatProgressStage, FilterTag, FlightOption, HotelStay, ItineraryPlan } from './types'
+import type { AttractionPlace, ChatProgressStage, FilterTag, FlightOption, HotelStay, ItineraryPlan } from './types'
 import { fetchBookingUrl, sendChatMessageStream } from './api'
 import { getFlightRouteLabel } from './utils/flightRoute'
+import {
+  GUEST_ID,
+  getProfile,
+  loadActiveUserId,
+  loadProfiles,
+  saveActiveUserId,
+  saveProfiles,
+  type UserProfile,
+} from './utils/userProfiles'
 
 function createSessionId() {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -38,6 +48,7 @@ interface MessageRecord {
   content: string
   flights?: FlightOption[]
   hotels?: HotelStay[]
+  attractions?: AttractionPlace[]
   itinerary?: ItineraryPlan
   resultSetId?: string
   descriptionOfRecommendation?: string
@@ -77,13 +88,51 @@ export default function App() {
   const [activeTags, setActiveTags] = useState<FilterTag[]>([])
   const [userLocation, setUserLocation] = useState<string | undefined>(undefined)
   const [bookingFlightIds, setBookingFlightIds] = useState<Record<string, boolean>>({})
+  const [profiles, setProfiles] = useState<UserProfile[]>(() => loadProfiles())
+  const [activeUserId, setActiveUserId] = useState<string>(() => loadActiveUserId())
+  const [attachPreferences, setAttachPreferences] = useState(true)
+  const [prefsUsedThisChat, setPrefsUsedThisChat] = useState(false)
 
   const messagesEndRef = useRef<HTMLDivElement>(null)
   const sessionIdRef = useRef(createSessionId())
+  const chatsByUserRef = useRef<Record<string, { sessionId: string; messages: MessageRecord[] }>>({})
 
   const filtersRef = useRef<HTMLDivElement>(null)
   const scrollToBottom = () => messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
   const scrollToFilters = () => filtersRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+
+  const persistProfiles = (next: UserProfile[]) => {
+    saveProfiles(next)
+    setProfiles(next)
+  }
+
+  const startFreshChat = () => {
+    sessionIdRef.current = createSessionId()
+    setMessages([])
+    setActiveTags([])
+    setBookingFlightIds({})
+    setPrefsUsedThisChat(false)
+    setLoading(false)
+    setLoadingMessage(null)
+    setLoadingStage(null)
+  }
+
+  const selectUser = (userId: string) => {
+    chatsByUserRef.current[activeUserId] = {
+      sessionId: sessionIdRef.current,
+      messages,
+    }
+    const cached = chatsByUserRef.current[userId]
+    setActiveUserId(userId)
+    saveActiveUserId(userId)
+    if (cached) {
+      sessionIdRef.current = cached.sessionId
+      setMessages(cached.messages)
+    } else {
+      startFreshChat()
+    }
+    setPrefsUsedThisChat(false)
+  }
 
   useEffect(() => {
     fetch('https://get.geojs.io/v1/ip/geo.json')
@@ -165,18 +214,13 @@ export default function App() {
     const bookingKey = `${messageId}:${flight.id}`
     const routeLabel = getFlightRouteLabel(flight)
 
-    if (flight.bookingUrl) {
-      window.open(flight.bookingUrl, '_blank', 'noopener,noreferrer')
-      return
-    }
-
     if (!resultSetId) {
-      appendAssistantMessage(`Error fetching booking URL for flight ${routeLabel}: missing result set reference`)
+      appendAssistantMessage(`Error verifying flight ${routeLabel}: missing result set reference`)
       return
     }
 
     appendAssistantMessage(
-      `Opening Google Flights search for ${routeLabel}...`,
+      `Re-checking ${routeLabel} availability and price before opening Google Flights...`,
     )
     setBookingFlightIds(prev => ({ ...prev, [bookingKey]: true }))
 
@@ -185,13 +229,17 @@ export default function App() {
         session_id: sessionIdRef.current,
         result_set_id: resultSetId,
         flight_id: flight.id,
+        expected_price: flight.price,
       })
 
       cacheBookingUrl(messageId, flight.id, result.bookingUrl)
       window.open(result.bookingUrl, '_blank', 'noopener,noreferrer')
     } catch (err) {
+      const detail = err instanceof Error ? err.message : 'Request failed'
       appendAssistantMessage(
-        `Error fetching booking URL for flight ${routeLabel}: ${err instanceof Error ? err.message : 'Request failed'}`,
+        detail.includes('重新选择') || detail.toLowerCase().includes('reselect') || detail.toLowerCase().includes('price changed')
+          ? detail
+          : `Booking stopped for ${routeLabel}: ${detail}`,
       )
     } finally {
       setBookingFlightIds(prev => {
@@ -206,24 +254,30 @@ export default function App() {
     const text = input.trim()
     if (!text || loading) return
 
-    const finalMessageText = text
+    const profile = getProfile(activeUserId)
+    const shouldAttach = attachPreferences && !prefsUsedThisChat && activeUserId !== GUEST_ID
 
     setInput('')
     setActiveTags([])
+    if (shouldAttach) {
+      setPrefsUsedThisChat(true)
+    }
 
-    setMessages(prev => [...prev, { id: createMessageId(), role: 'user', content: finalMessageText }])
+    setMessages(prev => [...prev, { id: createMessageId(), role: 'user', content: text }])
     setLoading(true)
     setLoadingMessage('Starting the flight request pipeline...')
 
     try {
       const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
       const data = await sendChatMessageStream({
-        message: finalMessageText,
+        message: text,
         session_id: sessionIdRef.current,
         context: {
           timeZone,
           location: userLocation,
           filters: activeTags,
+          preferences: shouldAttach && profile ? profile.preferences : undefined,
+          userId: activeUserId,
         },
       }, {
         onProgress: (event) => {
@@ -240,6 +294,7 @@ export default function App() {
           content: data.reply,
           flights: data.flights ?? undefined,
           hotels: data.hotels ?? undefined,
+          attractions: data.attractions ?? undefined,
           itinerary: data.itinerary ?? undefined,
           resultSetId: data.resultSetId ?? undefined,
           descriptionOfRecommendation: data.description_of_recommendation ?? undefined,
@@ -262,11 +317,25 @@ export default function App() {
   }
 
   return (
-    <div className="app">
+    <div className="app app-with-users">
       <header className="header">
         <h1>SmartFlight</h1>
-        <p className="subtitle">Flights, itineraries, and hotels · NUS CS5260 Project</p>
+        <p className="subtitle">Flights, itineraries, hotels, and attractions · NUS CS5260 Project</p>
       </header>
+
+      <div className="app-body">
+      <UserPanel
+        profiles={profiles}
+        activeUserId={activeUserId}
+        attachPreferences={attachPreferences}
+        onSelectUser={(userId) => {
+          if (loading) return
+          selectUser(userId)
+        }}
+        onProfilesChange={persistProfiles}
+        onAttachPreferencesChange={setAttachPreferences}
+        onNewChat={startFreshChat}
+      />
 
       <main className="chat-container">
         <div className="messages">
@@ -284,6 +353,7 @@ export default function App() {
               content={m.content}
               flights={m.flights}
               hotels={m.hotels}
+              attractions={m.attractions}
               itinerary={m.itinerary}
               resultSetId={m.resultSetId}
               descriptionOfRecommendation={m.descriptionOfRecommendation}
@@ -335,6 +405,7 @@ export default function App() {
           </div>
         </div>
       </main>
+      </div>
     </div>
   )
 }

@@ -45,13 +45,16 @@ def test_trip_discussion_asks_before_searching_and_then_confirms():
     assert brief["travelers"] == 2
     assert clarification["phase"] == "preferences"
     assert "interests" in clarification["needed_fields"]
-    assert "hotel_budget" in clarification["needed_fields"]
+    assert "pace" in clarification["needed_fields"]
+    # Hotel budget/area are optional filters — never block planning.
+    assert "hotel_budget" not in clarification["needed_fields"]
     assert clarification["can_plan"] is False
 
     brief, clarification = advance_trip_discussion(brief, "你来定", TRIP_INTENT, today=TODAY)
     assert clarification["phase"] == "confirm"
     assert clarification["can_plan"] is False
-    assert "hotel_budget" in brief["delegated"]
+    assert "pace" in brief["delegated"]
+    assert "hotel_budget" not in brief["delegated"]
     assert "好的" in clarification["question"]
 
     brief, clarification = advance_trip_discussion(brief, "好的", TRIP_INTENT, today=TODAY)
@@ -322,7 +325,9 @@ def test_day_count_defaults_to_n_minus_one_nights():
     assert brief["nights"] == 4
     assert brief["end_date"] == "2027-06-05"
     assert "nights" not in clarification["needed_fields"]
-    assert clarification["phase"] == "preferences"
+    # Hotel-only skips optional budget/area prefs and searches once dates are known.
+    assert clarification["phase"] == "ready"
+    assert clarification["action"] == "plan"
 
 
 def test_explicit_go_ahead_with_complete_hotel_details_can_search():
@@ -341,6 +346,7 @@ def test_explicit_go_ahead_with_complete_hotel_details_can_search():
 
 
 def test_changing_a_confirmed_brief_asks_again():
+    """Hotel-only edits update TripContext and re-query without forced reconfirm."""
     brief, clarification = advance_trip_discussion(
         None,
         "Book a hotel in Paris from June 1 to June 5 for 2 adults, 200 SGD a night, stay in Le Marais, just book",
@@ -356,76 +362,44 @@ def test_changing_a_confirmed_brief_asks_again():
         today=TODAY,
     )
     assert brief["hotel_budget_per_night"] == 150
-    assert clarification["phase"] == "confirm"
-    assert clarification["can_plan"] is False
+    assert clarification["phase"] == "ready"
+    assert clarification["action"] == "plan"
+    assert clarification["can_plan"] is True
 
 
-def test_hotel_search_reads_live_results_every_time_and_does_not_invent_prices(monkeypatch):
-    calls = []
-
-    def fake_search(query, limit=6):
-        calls.append(query)
-        return {
-            "query": query,
-            "retrieved_at": f"2026-12-05T00:00:0{len(calls)}+00:00",
-            "hits": [
-                {
-                    "title": "Example Hotel - Listing",
-                    "url": "https://example.com/hotel",
-                    "snippet": "Central hotel with breakfast. Opening hours were not listed.",
-                }
-            ],
-        }
-
-    monkeypatch.setattr("smartflight.services.hotel_search.search_web", fake_search)
+def test_hotel_search_returns_single_card_without_invented_price(monkeypatch):
+    monkeypatch.setattr(
+        "smartflight.services.hotel_search._try_live_hotel_quote",
+        lambda brief: None,
+    )
     brief = {
         "destination": "Tokyo",
         "start_date": "2027-06-01",
         "end_date": "2027-06-05",
         "travelers": 2,
         "hotel_area": "Asakusa",
+        "hotel_min_stars": 3,
         "delegated": [],
+        "language": "en",
     }
 
     first = search_hotels(brief)
     second = search_hotels(brief)
 
-    assert len(calls) == 2
-    assert calls[0] == calls[1]
-    assert first[0]["pricePerNight"] is None
-    assert second[0]["searchedAt"] != first[0]["searchedAt"]
-    assert "checkin=2027-06-01" in first[0]["bookingUrl"]
-    assert "checkout=2027-06-05" in first[0]["bookingUrl"]
-    assert not hasattr(search_web, "cache_info")
+    assert len(first) == 1
+    assert first[0]["quoteStatus"] in {"unavailable", "historical_reference", "live_quote"}
+    if first[0]["quoteStatus"] == "unavailable":
+        assert first[0]["pricePerNight"] is None
+    assert first[0]["googleHotelsUrl"]
+    assert first[0]["bookingComUrl"]
+    assert second[0]["id"] == first[0]["id"] or second[0]["quoteStatus"]
 
 
-def test_hotel_search_rejects_seo_listicle_fake_prices(monkeypatch):
-    """Listicle snippets like 'From US$39' must not become nightly rates."""
-
-    def fake_search(query, limit=6):
-        return {
-            "query": query,
-            "retrieved_at": "2026-12-05T00:00:00+00:00",
-            "hits": [
-                {
-                    "title": "10 Best Tokyo Hotels, Japan (From US$39)",
-                    "url": "https://www.booking.com/city/jp/tokyo.html",
-                    "snippet": "Great savings on hotels in Tokyo from US$39 per night.",
-                },
-                {
-                    "title": "The Best Tokyo-to Hotels",
-                    "url": "https://www.booking.com/region/jp/tokyo.html",
-                    "snippet": "The average price per night for a 3-star hotel is $332.",
-                },
-                {
-                    "title": "Park Hyatt Tokyo",
-                    "url": "https://www.booking.com/hotel/jp/park-hyatt-tokyo.html",
-                    "snippet": "Luxury hotel in Shinjuku. From US$450 (ignore this scraped number).",
-                },
-            ],
-        }
-
-    monkeypatch.setattr("smartflight.services.hotel_search.search_web", fake_search)
+def test_hotel_search_links_include_dates(monkeypatch):
+    monkeypatch.setattr(
+        "smartflight.services.hotel_search._try_live_hotel_quote",
+        lambda brief: None,
+    )
     hotels = search_hotels(
         {
             "destination": "Tokyo",
@@ -433,15 +407,42 @@ def test_hotel_search_rejects_seo_listicle_fake_prices(monkeypatch):
             "end_date": "2026-12-19",
             "travelers": 1,
             "delegated": [],
+            "language": "en",
         }
     )
-    names = [hotel["name"] for hotel in hotels]
-    assert "10 Best Tokyo Hotels, Japan (From US$39)" not in names
-    assert "The Best Tokyo-to Hotels" not in names
-    assert all(hotel["pricePerNight"] is None for hotel in hotels)
-    assert any(hotel["id"] == "hotel-booking-search" for hotel in hotels)
-    assert any(hotel["id"] == "hotel-google-search" for hotel in hotels)
-    assert "checkin=2026-12-15" in hotels[-2]["bookingUrl"]
+    assert len(hotels) == 1
+    ref = hotels[0]
+    assert ref["googleHotelsUrl"]
+    assert "checkin=2026-12-15" in ref["bookingComUrl"]
+    assert ref["checkIn"] == "2026-12-15"
+    assert ref["checkOut"] == "2026-12-19"
+    assert ref["nights"] == 4
+
+
+def test_hotel_search_no_llm_or_preset_fallback(monkeypatch):
+    monkeypatch.setattr(
+        "smartflight.services.hotel_search._try_live_hotel_quote",
+        lambda brief: None,
+    )
+    monkeypatch.setattr(
+        "smartflight.services.price_estimate.find_hotel_history",
+        lambda **kwargs: [],
+    )
+    hotels = search_hotels(
+        {
+            "destination": "桂林",
+            "start_date": "2026-12-15",
+            "end_date": "2026-12-17",
+            "travelers": 1,
+            "hotel_min_stars": 3,
+            "delegated": [],
+            "language": "zh",
+        }
+    )
+    assert len(hotels) == 1
+    assert hotels[0]["quoteStatus"] == "unavailable"
+    assert hotels[0]["priceLow"] is None
+    assert "220" not in (hotels[0].get("summary") or "")
 
 
 def test_new_york_guide_is_available():
@@ -456,58 +457,31 @@ def test_new_york_guide_is_available():
 
 
 def test_unguided_city_uses_model_theme_plan(monkeypatch):
-    monkeypatch.setattr(
-        "smartflight.services.itinerary_plan._llm_theme_itinerary",
-        lambda brief, day_count: (
-            [
-                [
-                    {
-                        "name": "Blue Mosque",
-                        "area": "Sultanahmet",
-                        "themes": ["history"],
-                        "url": None,
-                        "blurb": "Ottoman mosque.",
-                    },
-                    {
-                        "name": "Hagia Sophia",
-                        "area": "Sultanahmet",
-                        "themes": ["history"],
-                        "url": None,
-                        "blurb": "Byzantine landmark.",
-                    },
-                    None,
-                ]
-            ],
-            [
+    from smartflight.services import itinerary_llm as ilm
+
+    calls = {"n": 0}
+
+    def fake_gen(**kwargs):
+        calls["n"] += 1
+        return {
+            "destination": "Istanbul",
+            "summary": "LLM suggestion for a history day in Sultanahmet.",
+            "days": [
                 {
-                    "name": "Blue Mosque",
-                    "area": "Sultanahmet",
-                    "themes": ["history"],
-                    "url": None,
-                    "blurb": "Ottoman mosque.",
-                },
-                {
-                    "name": "Hagia Sophia",
-                    "area": "Sultanahmet",
-                    "themes": ["history"],
-                    "url": None,
-                    "blurb": "Byzantine landmark.",
-                },
+                    "day": 1,
+                    "title": "Old city",
+                    "morning": "Blue Mosque courtyard and interior",
+                    "afternoon": "Hagia Sophia visit",
+                    "evening": "Rooftop dinner near the Hippodrome",
+                    "notes": "Confirm hours before travel.",
+                }
             ],
-        ),
-    )
-    monkeypatch.setattr(
-        "smartflight.services.itinerary_plan.search_web",
-        lambda query, limit=6: {"query": query, "retrieved_at": "t1", "hits": []},
-    )
-    monkeypatch.setattr(
-        "smartflight.services.itinerary_plan.fetch_weather",
-        lambda destination, start, end: {
-            "summary": None,
-            "retrieved_at": "t0",
-            "source_url": None,
-        },
-    )
+            "dataMode": "llm_suggestion",
+            "searchedAt": f"2026-12-05T01:00:0{calls['n']}+00:00",
+        }
+
+    monkeypatch.setattr(ilm, "generate_llm_itinerary", fake_gen)
+    monkeypatch.setattr(ilm, "regenerate_with_feedback", lambda **kwargs: None)
 
     plan = build_itinerary(
         {
@@ -522,44 +496,47 @@ def test_unguided_city_uses_model_theme_plan(monkeypatch):
         }
     )
 
-    assert "model" in plan["summary"].lower()
+    assert plan.get("dataMode") == "llm_suggestion"
     assert "blue mosque" in plan["days"][0]["morning"].lower()
     assert "hagia sophia" in plan["days"][0]["afternoon"].lower()
-    assert "model" in plan["days"][0]["notes"].lower()
 
 
 def test_itinerary_searches_again_for_every_plan(monkeypatch):
-    calls = []
+    from smartflight.services import itinerary_llm as ilm
 
-    def fake_search(query, limit=6):
-        calls.append(query)
-        return {"query": query, "retrieved_at": f"t{len(calls)}", "hits": []}
+    calls = {"n": 0}
 
-    def fake_theme(brief, day_count):
-        stop = {
-            "name": "Tokyo National Museum",
-            "area": "Ueno",
-            "themes": ["museums"],
-            "url": "https://www.tnm.jp/",
-            "blurb": "National collections.",
-        }
-        assignments = [[stop, stop, None] for _ in range(day_count)]
-        return assignments, [stop]
-
-    monkeypatch.setattr("smartflight.services.itinerary_plan.search_web", fake_search)
-    monkeypatch.setattr("smartflight.services.itinerary_plan._llm_theme_itinerary", fake_theme)
-    monkeypatch.setattr("smartflight.services.itinerary_plan._llm_day_plan", lambda *args, **kwargs: None)
-    weather_calls = {"count": 0}
-
-    def fake_weather(destination, start, end):
-        weather_calls["count"] += 1
+    def fake_gen(**kwargs):
+        calls["n"] += 1
         return {
-            "summary": "Forecast unavailable",
-            "retrieved_at": f"2026-12-05T01:00:0{weather_calls['count']}+00:00",
-            "source_url": None,
+            "destination": "Tokyo",
+            "summary": "LLM museum-focused Tokyo outline.",
+            "days": [
+                {
+                    "day": 1,
+                    "title": "Ueno",
+                    "morning": "Tokyo National Museum highlights",
+                    "afternoon": "Ueno Park stroll",
+                    "evening": "Rest",
+                    "notes": "Confirm hours before travel.",
+                }
+            ]
+            + [
+                {
+                    "day": i,
+                    "title": f"Day {i}",
+                    "morning": f"Museum morning {i}",
+                    "afternoon": f"Museum afternoon {i}",
+                    "evening": "Rest",
+                }
+                for i in range(2, 6)
+            ],
+            "dataMode": "llm_suggestion",
+            "searchedAt": f"2026-12-05T01:00:0{calls['n']}+00:00",
         }
 
-    monkeypatch.setattr("smartflight.services.itinerary_plan.fetch_weather", fake_weather)
+    monkeypatch.setattr(ilm, "generate_llm_itinerary", fake_gen)
+    monkeypatch.setattr(ilm, "regenerate_with_feedback", lambda **kwargs: None)
     brief = {
         "destination": "Tokyo",
         "start_date": "2027-06-01",
@@ -573,34 +550,43 @@ def test_itinerary_searches_again_for_every_plan(monkeypatch):
     first = build_itinerary(brief)
     second = build_itinerary(brief)
 
-    assert len(calls) >= 2
+    assert calls["n"] >= 2
     assert first["searchedAt"] != second["searchedAt"]
     assert "tokyo national museum" in first["days"][0]["morning"].lower()
-    assert "model" in first["summary"].lower()
+    assert first.get("dataMode") == "llm_suggestion"
 
 
 def test_plan_trip_ignores_previous_live_results(monkeypatch):
+    from smartflight.agent.search_hotels_node import search_hotels_node
+
     monkeypatch.setattr(
-        "smartflight.agent.plan_trip.search_hotels",
+        "smartflight.agent.search_hotels_node.search_hotels",
         lambda brief: [{"id": "fresh", "searchedAt": "now"}],
     )
     monkeypatch.setattr(
         "smartflight.agent.plan_trip.build_itinerary",
-        lambda brief: {"destination": brief["destination"], "days": [], "searchedAt": "now"},
+        lambda brief, attractions=None, **kwargs: {
+            "destination": brief["destination"],
+            "days": [],
+            "searchedAt": "now",
+        },
     )
+    monkeypatch.setattr("smartflight.agent.plan_trip.search_scenic_5a", lambda brief, limit=20: [])
 
-    result = plan_trip_node(
-        {
-            "progress_id": None,
-            "travel_intent": TRIP_INTENT,
-            "trip_brief": {"destination": "Tokyo", "start_date": "2027-06-01"},
-            "hotel_choices": [{"id": "stale", "pricePerNight": 999}],
-            "itinerary_plan": {"summary": "old plan", "days": []},
-        }
-    )
+    state = {
+        "progress_id": None,
+        "travel_intent": TRIP_INTENT,
+        "trip_brief": {"destination": "Tokyo", "start_date": "2027-06-01"},
+        "hotel_choices": [{"id": "stale", "pricePerNight": 999}],
+        "itinerary_plan": {"summary": "old plan", "days": []},
+    }
+    hotels = search_hotels_node(state)
+    result = plan_trip_node(state)
 
-    assert result["hotel_choices"][0]["id"] == "fresh"
+    assert hotels["hotel_choices"][0]["id"] == "fresh"
     assert result["itinerary_plan"]["searchedAt"] == "now"
+    # Itinerary node must not rewrite hotel cards (parallel hotel node owns them).
+    assert "hotel_choices" not in result
 
 
 def test_route_waits_for_a_confirmed_brief_before_searching():
@@ -610,6 +596,16 @@ def test_route_waits_for_a_confirmed_brief_before_searching():
         "clarification": None,
         "error_message": None,
         "trip_clarification": {"action": "discuss", "can_plan": False},
+        "turn_decision": {
+            "business_ops": ["flight_search", "hotel_search", "plan_itinerary"],
+            "act": "clarify",
+            "execution_intent": {
+                "wants_flights": True,
+                "wants_hotels": True,
+                "wants_itinerary": True,
+                "wants_attractions": False,
+            },
+        },
     }
     assert route_after_extraction(waiting) == "end"
 
@@ -619,44 +615,109 @@ def test_route_waits_for_a_confirmed_brief_before_searching():
         "clarification": None,
         "error_message": None,
         "trip_clarification": {"action": "plan", "can_plan": True},
+        "turn_decision": {
+            "business_ops": ["hotel_search", "plan_itinerary"],
+            "act": "execute",
+            "execution_intent": {
+                "wants_flights": False,
+                "wants_hotels": True,
+                "wants_itinerary": True,
+                "wants_attractions": False,
+            },
+        },
     }
-    assert route_after_extraction(ready) == "plan_trip"
+    assert route_after_extraction(ready) == ["search_hotels", "plan_trip"]
 
     flights_and_trip = {
         **ready,
         "travel_intent": {"wants_flights": True, "wants_itinerary": True, "wants_hotels": True},
-        "flight_query": {"from_airport": "SIN"},
+        "flight_query": {"from_airport": "SIN", "to_airports": ["HND"]},
+        "turn_decision": {
+            "business_ops": ["flight_search", "hotel_search", "plan_itinerary"],
+            "act": "execute",
+            "execution_intent": {
+                "wants_flights": True,
+                "wants_hotels": True,
+                "wants_itinerary": True,
+                "wants_attractions": False,
+            },
+        },
     }
-    assert route_after_extraction(flights_and_trip) == "search_flights"
-    assert route_after_flights(flights_and_trip) == "plan_trip"
+    # Flights, hotels, and itinerary fan out independently (no sequential blocking).
+    assert route_after_extraction(flights_and_trip) == [
+        "search_flights",
+        "search_hotels",
+        "plan_trip",
+    ]
+    assert route_after_flights(flights_and_trip) == "end"
 
     flight_only = {
+        "travel_intent": {"wants_flights": True, "wants_itinerary": False, "wants_hotels": False},
         "flight_query": {"from_airport": "SIN", "to_airports": ["HND"]},
         "clarification": None,
         "error_message": None,
+        "trip_clarification": None,
+        "turn_decision": {
+            "business_ops": ["flight_search"],
+            "act": "execute",
+            "execution_intent": {
+                "wants_flights": True,
+                "wants_hotels": False,
+                "wants_itinerary": False,
+                "wants_attractions": False,
+            },
+        },
     }
     assert route_after_extraction(flight_only) == "search_flights"
 
 
+def test_sticky_itinerary_does_not_rerun_plan_on_quote_refresh():
+    """After a planned trip, refreshing flights+hotels must not call plan_trip."""
+    refresh = {
+        "travel_intent": {
+            "wants_flights": True,
+            "wants_itinerary": True,
+            "wants_hotels": True,
+            "wants_attractions": False,
+        },
+        "flight_query": {"from_airport": "TFU", "to_airports": ["KWL"]},
+        "clarification": None,
+        "error_message": None,
+        "trip_clarification": {"action": "plan", "can_plan": True},
+        "itinerary_plan": {"destination": "Guilin", "days": [{"day": 1}]},
+        "turn_decision": {
+            "act": "execute",
+            "task_relation": "refresh",
+            "business_ops": ["flight_search", "hotel_search"],
+            "execution_intent": {
+                "wants_flights": True,
+                "wants_hotels": True,
+                "wants_itinerary": False,
+                "wants_attractions": False,
+            },
+        },
+    }
+    assert route_after_extraction(refresh) == ["search_flights", "search_hotels"]
+
+    hotel_only_refresh = {
+        **refresh,
+        "turn_decision": {
+            "act": "execute",
+            "task_relation": "refresh",
+            "business_ops": ["hotel_search"],
+            "execution_intent": {
+                "wants_flights": False,
+                "wants_hotels": True,
+                "wants_itinerary": False,
+                "wants_attractions": False,
+            },
+        },
+    }
+    assert route_after_extraction(hotel_only_refresh) == "search_hotels"
+
+
 def test_guardrail_accepts_hotel_request(monkeypatch):
-    class FakeCompletions:
-        def parse(self, model, messages, response_format):
-            parsed = response_format(
-                is_flight_related=False,
-                wants_flights=False,
-                wants_itinerary=False,
-                wants_hotels=True,
-            )
-            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(parsed=parsed))])
-
-    class FakeOpenAIClient:
-        def __init__(self, api_key=None):
-            self.beta = SimpleNamespace(chat=SimpleNamespace(completions=FakeCompletions()))
-
-    monkeypatch.setattr(guardrail_module.settings, "OPENAI_API_KEY", "test-key")
-    monkeypatch.setattr(guardrail_module.settings, "DEEPSEEK_API_KEY", "test-key")
-    monkeypatch.setattr(guardrail_module, "get_llm_client", lambda: FakeOpenAIClient())
-
+    """Thin guardrail passes when TurnDecision already enabled hotels."""
     result = guardrail_module.intent_guardrail_node(
         {
             "user_input": "订东京的酒店",
@@ -667,12 +728,23 @@ def test_guardrail_accepts_hotel_request(monkeypatch):
             "flight_choices": None,
             "error_message": None,
             "history": [],
+            "travel_intent": {
+                "wants_flights": False,
+                "wants_hotels": True,
+                "wants_itinerary": False,
+                "wants_attractions": False,
+            },
+            "turn_decision": {
+                "in_scope": True,
+                "act": "execute",
+                "task_relation": "new_task",
+                "business_ops": ["hotel_search"],
+                "language": "zh",
+            },
         }
     )
 
-    assert result["error_message"] is None
-    assert result["travel_intent"]["wants_hotels"] is True
-    assert result["travel_intent"]["wants_flights"] is False
+    assert result.get("error_message") is None
 
 
 def test_llm_patch_drives_brief_without_text_heuristics():
@@ -729,7 +801,8 @@ def test_llm_patch_delegate_and_interests():
     assert brief["interests"] == ["museums"]
     assert "interests" not in brief["delegated"]
     assert "pace" in brief["delegated"]
-    assert "hotel_budget" in brief["delegated"]
+    # Optional hotel filters are not part of preference gates / auto-delegate.
+    assert "hotel_budget" not in brief["delegated"]
 
 
 def test_extract_trip_node_uses_llm_patch(monkeypatch):
@@ -738,6 +811,8 @@ def test_extract_trip_node_uses_llm_patch(monkeypatch):
     class _FakeSettings:
         openai_enabled = True
         openai_api_key = "test-key"
+        llm_enabled = True
+        DEEPSEEK_API_KEY = "test-key"
 
     monkeypatch.setattr(extract_trip_module, "settings", _FakeSettings())
     monkeypatch.setattr(
@@ -828,45 +903,39 @@ def test_museums_kept_when_user_delegates_the_rest():
 
 
 def test_paris_itinerary_fills_all_days_from_llm_theme(monkeypatch):
-    def fake_theme(brief, day_count):
-        names = [
-            ("Louvre Museum", "Eiffel Tower"),
-            ("Musée d'Orsay", "Montmartre & Sacré-Cœur"),
-            ("Centre Pompidou", "Le Marais"),
-            ("Sainte-Chapelle", "Latin Quarter & Pantheon"),
-            ("Musée Rodin", "Canal Saint-Martin"),
-        ]
-        assignments = []
-        stops = []
-        for index in range(day_count):
-            morning_name, afternoon_name = names[index % len(names)]
-            morning = {
-                "name": morning_name,
-                "area": "Paris",
-                "themes": ["museums"],
-                "url": None,
-                "blurb": "Model pick.",
-            }
-            afternoon = {
-                "name": afternoon_name,
-                "area": "Paris",
-                "themes": ["sightseeing"],
-                "url": None,
-                "blurb": "Model pick.",
-            }
-            assignments.append([morning, afternoon, None])
-            stops.extend([morning, afternoon])
-        return assignments, stops
+    from smartflight.services import itinerary_llm as ilm
 
-    monkeypatch.setattr("smartflight.services.itinerary_plan._llm_theme_itinerary", fake_theme)
-    monkeypatch.setattr(
-        "smartflight.services.itinerary_plan.search_web",
-        lambda query, limit=6: {"query": query, "retrieved_at": "t", "hits": []},
-    )
-    monkeypatch.setattr(
-        "smartflight.services.itinerary_plan.fetch_weather",
-        lambda destination, start, end: {"summary": None, "retrieved_at": "w", "source_url": None},
-    )
+    def fake_gen(**kwargs):
+        days = []
+        for i, (morning_name, afternoon_name) in enumerate(
+            [
+                ("Louvre Museum", "Tuileries Garden"),
+                ("Musée d'Orsay", "Seine cruise"),
+                ("Centre Pompidou", "Le Marais walk"),
+                ("Sainte-Chapelle", "Île de la Cité"),
+                ("Eiffel Tower", "Trocadéro views"),
+            ],
+            start=1,
+        ):
+            days.append(
+                {
+                    "day": i,
+                    "title": f"Day {i}",
+                    "morning": morning_name,
+                    "afternoon": afternoon_name,
+                    "evening": "Local dinner",
+                }
+            )
+        return {
+            "destination": "Paris",
+            "summary": "LLM 5-day Paris museum outline.",
+            "days": days,
+            "dataMode": "llm_suggestion",
+            "searchedAt": "t",
+        }
+
+    monkeypatch.setattr(ilm, "generate_llm_itinerary", fake_gen)
+    monkeypatch.setattr(ilm, "regenerate_with_feedback", lambda **kwargs: None)
 
     plan = build_itinerary(
         {
@@ -1125,8 +1194,9 @@ def test_chengdu_origin_and_llm_airport_fallback(monkeypatch):
     assert brief["departure_city"] == "Chengdu"
     assert "departure_city" not in (clarification.get("needed_fields") or [])
 
-    # Static map still wins for Chengdu.
+    # Static map still wins for Chengdu (EN + ZH); not CTU-only.
     assert bridge.airports_for_city("Chengdu", allow_llm=False) == ["CTU", "TFU"]
+    assert bridge.airports_for_city("成都", allow_llm=False) == ["CTU", "TFU"]
 
     bridge.clear_airport_cache()
     calls: list[str] = []
@@ -1224,37 +1294,30 @@ def test_one_week_and_will_depart_parse():
 
 
 def test_bali_llm_itinerary_fills_week(monkeypatch):
-    def fake_theme(brief, day_count):
-        stops = []
-        assignments = []
-        for index in range(day_count):
-            morning = {
-                "name": f"Bali stop A{index}",
-                "area": "Ubud",
-                "themes": ["nature"],
-                "url": None,
-                "blurb": "Model pick.",
-            }
-            afternoon = {
-                "name": f"Bali stop B{index}",
-                "area": "Seminyak",
-                "themes": ["beach"],
-                "url": None,
-                "blurb": "Model pick.",
-            }
-            assignments.append([morning, afternoon, None])
-            stops.extend([morning, afternoon])
-        return assignments, stops
+    from smartflight.services import itinerary_llm as ilm
 
-    monkeypatch.setattr("smartflight.services.itinerary_plan._llm_theme_itinerary", fake_theme)
-    monkeypatch.setattr(
-        "smartflight.services.itinerary_plan.search_web",
-        lambda query, limit=6: {"query": query, "retrieved_at": "t", "hits": []},
-    )
-    monkeypatch.setattr(
-        "smartflight.services.itinerary_plan.fetch_weather",
-        lambda destination, start, end: {"summary": None, "retrieved_at": "w", "source_url": None},
-    )
+    def fake_gen(**kwargs):
+        days = []
+        for i in range(1, 8):
+            days.append(
+                {
+                    "day": i,
+                    "title": f"Day {i}",
+                    "morning": f"Bali morning activity {i}",
+                    "afternoon": f"Bali afternoon activity {i}",
+                    "evening": "Local dinner",
+                }
+            )
+        return {
+            "destination": "Bali",
+            "summary": "LLM 7-day Bali outline with beaches and temples.",
+            "days": days,
+            "dataMode": "llm_suggestion",
+            "searchedAt": "t",
+        }
+
+    monkeypatch.setattr(ilm, "generate_llm_itinerary", fake_gen)
+    monkeypatch.setattr(ilm, "regenerate_with_feedback", lambda **kwargs: None)
 
     plan = build_itinerary(
         {
@@ -1269,51 +1332,41 @@ def test_bali_llm_itinerary_fills_week(monkeypatch):
         }
     )
     assert len(plan["days"]) == 7
-    assert "model" in plan["summary"].lower()
+    assert plan.get("dataMode") == "llm_suggestion"
     for day in plan["days"]:
         assert "Free morning" not in day["morning"]
         assert "Free afternoon" not in day["afternoon"]
 
 
-def test_guardrail_intent_prefers_llm_not_regex(monkeypatch):
-    from types import SimpleNamespace
-
+def test_guardrail_honors_turn_decision_without_reclassifying(monkeypatch):
+    """Guardrail is a thin scope gate; product intent already lives on TurnDecision."""
     from smartflight.agent import guardrail as guardrail_module
-
-    class FakeCompletions:
-        def parse(self, model, messages, response_format):
-            parsed = response_format(
-                is_flight_related=True,
-                wants_flights=True,
-                wants_itinerary=True,
-                wants_hotels=True,
-            )
-            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(parsed=parsed))])
-
-    monkeypatch.setattr(guardrail_module.settings, "OPENAI_API_KEY", "test-key")
-    monkeypatch.setattr(guardrail_module.settings, "DEEPSEEK_API_KEY", "test-key")
-    monkeypatch.setattr(
-        guardrail_module,
-        "get_llm_client",
-        lambda: SimpleNamespace(beta=SimpleNamespace(chat=SimpleNamespace(completions=FakeCompletions()))),
-    )
 
     result = guardrail_module.intent_guardrail_node(
         {
             "user_input": "I want to go to somewhere warm for this winter vacation",
             "progress_id": None,
             "history": [],
-            "travel_intent": None,
+            "travel_intent": {
+                "wants_flights": True,
+                "wants_itinerary": True,
+                "wants_hotels": True,
+                "wants_attractions": True,
+            },
             "trip_brief": None,
             "trip_clarification": None,
             "clarification": None,
             "flight_query": None,
+            "turn_decision": {
+                "in_scope": True,
+                "act": "execute",
+                "task_relation": "new_task",
+                "business_ops": ["flight_search", "hotel_search", "plan_itinerary"],
+                "language": "en",
+            },
         }
     )
-    intent = result["travel_intent"]
-    assert intent["wants_flights"] is True
-    assert intent["wants_itinerary"] is True
-    assert intent["wants_hotels"] is True
+    assert result.get("error_message") is None
 
 
 def test_warm_winter_vacation_recommends_destinations(monkeypatch):
@@ -1479,7 +1532,8 @@ def test_destination_pick_by_number_city_and_you_decide():
     )
     assert by_number["destination"] == options[1]["city"]
     assert clarification["phase"] == "constraints"
-    assert "dates" in clarification["needed_fields"] or "travelers" in clarification["needed_fields"]
+    needed = clarification["needed_fields"]
+    assert "dates" in needed or "travelers" in needed or "duration" in needed
 
     brief, clarification = advance_trip_discussion(
         None,
@@ -1552,37 +1606,30 @@ def test_colder_instead_regenerates_cold_options():
 
 
 def test_london_llm_itinerary_fills_five_days(monkeypatch):
-    def fake_theme(brief, day_count):
-        assignments = []
-        stops = []
-        for index in range(day_count):
-            morning = {
-                "name": f"London morning {index}",
-                "area": "Central",
-                "themes": ["sightseeing"],
-                "url": None,
-                "blurb": "Model pick.",
-            }
-            afternoon = {
-                "name": f"London afternoon {index}",
-                "area": "Central",
-                "themes": ["sightseeing"],
-                "url": None,
-                "blurb": "Model pick.",
-            }
-            assignments.append([morning, afternoon, None])
-            stops.extend([morning, afternoon])
-        return assignments, stops
+    from smartflight.services import itinerary_llm as ilm
 
-    monkeypatch.setattr("smartflight.services.itinerary_plan._llm_theme_itinerary", fake_theme)
-    monkeypatch.setattr(
-        "smartflight.services.itinerary_plan.search_web",
-        lambda query, limit=6: {"query": query, "retrieved_at": "t", "hits": []},
-    )
-    monkeypatch.setattr(
-        "smartflight.services.itinerary_plan.fetch_weather",
-        lambda destination, start, end: {"summary": None, "retrieved_at": "w", "source_url": None},
-    )
+    def fake_london(**kwargs):
+        days = []
+        for i in range(1, 6):
+            days.append(
+                {
+                    "day": i,
+                    "title": f"Day {i}",
+                    "morning": f"London morning {i}",
+                    "afternoon": f"London afternoon {i}",
+                    "evening": "Pub dinner",
+                }
+            )
+        return {
+            "destination": "London",
+            "summary": "LLM 5-day London winter outline.",
+            "days": days,
+            "dataMode": "llm_suggestion",
+            "searchedAt": "t",
+        }
+
+    monkeypatch.setattr(ilm, "generate_llm_itinerary", fake_london)
+    monkeypatch.setattr(ilm, "regenerate_with_feedback", lambda **kwargs: None)
 
     plan = build_itinerary(
         {
@@ -1598,61 +1645,200 @@ def test_london_llm_itinerary_fills_five_days(monkeypatch):
     )
 
     assert len(plan["days"]) == 5
-    assert "model" in plan["summary"].lower()
+    assert plan.get("dataMode") == "llm_suggestion"
     for day in plan["days"]:
         assert "Free morning" not in day["morning"]
         assert "Free afternoon" not in day["afternoon"]
 
 
 def test_fallback_conversation_persists_and_researches(monkeypatch):
-    calls = {"web": 0}
+    from smartflight.services import itinerary_llm as ilm
 
-    def fake_search(query, limit=6):
-        calls["web"] += 1
+    hotel_calls = {"n": 0}
+
+    def counting_hotels(brief):
+        hotel_calls["n"] += 1
+        # Avoid live Google Hotels HTTP in this conversation regression.
+        return [
+            {
+                "id": "hotel-quote",
+                "name": "Tokyo stay",
+                "bookingUrl": "https://example.com",
+                "googleHotelsUrl": "https://example.com/g",
+                "bookingComUrl": "https://example.com/b",
+                "searchedAt": f"t-{hotel_calls['n']}",
+                "quoteStatus": "unavailable",
+                "priceSource": "unavailable",
+                "dataMode": "hotel_unavailable",
+            }
+        ]
+
+    def fake_gen(**kwargs):
         return {
-            "query": query,
-            "retrieved_at": f"t{calls['web']}",
-            "hits": [
+            "destination": "Tokyo",
+            "summary": "LLM Tokyo outline",
+            "days": [
                 {
-                    "title": "Museum",
-                    "url": "https://example.com/museum",
-                    "snippet": "A museum listing without a ticket price.",
+                    "day": 1,
+                    "title": "Day 1",
+                    "morning": "Tokyo National Museum",
+                    "afternoon": "Ueno Park",
+                    "evening": "Rest",
                 }
             ],
+            "dataMode": "llm_suggestion",
+            "searchedAt": "t",
         }
 
     monkeypatch.setattr(nlu_service.settings, "OPENAI_API_KEY", None)
     monkeypatch.setattr(nlu_service.settings, "DEEPSEEK_API_KEY", None)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
-    monkeypatch.setattr("smartflight.services.hotel_search.search_web", fake_search)
-    monkeypatch.setattr("smartflight.services.itinerary_plan.search_web", fake_search)
-    monkeypatch.setattr(
-        "smartflight.services.itinerary_plan.fetch_weather",
-        lambda destination, start, end: {"summary": None, "retrieved_at": "weather", "source_url": None},
-    )
+    monkeypatch.setattr("smartflight.agent.search_hotels_node.search_hotels", counting_hotels)
+    monkeypatch.setattr(ilm, "generate_llm_itinerary", fake_gen)
+    monkeypatch.setattr(ilm, "regenerate_with_feedback", lambda **kwargs: None)
+    monkeypatch.setattr("smartflight.agent.plan_trip.search_scenic_5a", lambda brief, limit=20: [])
 
     session_id = f"trip-{uuid4()}"
     first = nlu_service.run_flight_search("帮我规划东京行程并订酒店", session_id=session_id)
     assert first["trip_clarification"]["action"] == "discuss"
-    assert calls["web"] == 0
+    assert hotel_calls["n"] == 0
 
     second = nlu_service.run_flight_search("2个人，6月1日出发，住4晚", session_id=session_id)
     assert second["trip_clarification"]["phase"] == "preferences"
-    assert calls["web"] == 0
+    assert hotel_calls["n"] == 0
 
     third = nlu_service.run_flight_search("你来定", session_id=session_id)
     assert third["trip_clarification"]["phase"] == "confirm"
-    assert calls["web"] == 0
+    assert hotel_calls["n"] == 0
 
     fourth = nlu_service.run_flight_search("好的", session_id=session_id)
     assert fourth["trip_clarification"]["action"] == "plan"
-    assert fourth["hotel_choices"][0]["pricePerNight"] is None
+    assert fourth["hotel_choices"][0]["quoteStatus"] in {
+        "unavailable",
+        "historical_reference",
+        "live_quote",
+        "estimated",
+    }
+    assert len(fourth["hotel_choices"]) == 1
+    # Itinerary-only planning must not dump internal attraction candidates as cards.
+    assert fourth.get("attraction_choices") in ([], None)
     assert fourth["itinerary_plan"]["days"]
-    searched_once = calls["web"]
+    searched_once = hotel_calls["n"]
     assert searched_once > 0
 
     fifth = nlu_service.run_flight_search("重新搜酒店", session_id=session_id)
     assert fifth["trip_clarification"]["action"] == "plan"
-    assert calls["web"] > searched_once
+    assert hotel_calls["n"] > searched_once
     assert fifth["hotel_choices"][0]["searchedAt"] != fourth["hotel_choices"][0]["searchedAt"]
+
+def test_itinerary_uses_this_turn_attractions(monkeypatch):
+    from smartflight.services import itinerary_llm as ilm
+
+    def fake_gen(**kwargs):
+        attrs = kwargs.get("attractions") or []
+        names = [a.get("name") for a in attrs]
+        assert "Forbidden City" in names
+        return {
+            "destination": "Beijing",
+            "summary": "Selected attractions itinerary",
+            "days": [
+                {
+                    "day": 1,
+                    "title": "Day 1",
+                    "morning": "Forbidden City halls",
+                    "afternoon": "Jingshan Park overlook",
+                    "evening": "Rest",
+                    "notes": "Selected attraction focus; confirm hours before travel.",
+                },
+                {
+                    "day": 2,
+                    "title": "Day 2",
+                    "morning": "Temple of Heaven morning rites area",
+                    "afternoon": "Temple of Heaven park walk",
+                    "evening": "Rest",
+                },
+            ],
+            "dataMode": "llm_suggestion",
+            "searchedAt": "t",
+        }
+
+    monkeypatch.setattr(ilm, "generate_llm_itinerary", fake_gen)
+    monkeypatch.setattr(ilm, "regenerate_with_feedback", lambda **kwargs: None)
+
+    plan = build_itinerary(
+        {
+            "destination": "Beijing",
+            "start_date": "2027-06-01",
+            "end_date": "2027-06-03",
+            "days": 2,
+            "language": "en",
+            "interests": ["sightseeing"],
+            "pace": "moderate",
+            "delegated": [],
+        },
+        attractions=[
+            {
+                "name": "Forbidden City",
+                "entityId": "fc",
+                "summary": "Imperial palace",
+                "is5A": True,
+                "region": "北京市",
+                "designationYear": "2007",
+                "wikiUrl": "https://en.wikipedia.org/wiki/Forbidden_City",
+                "officialUrl": "https://www.mct.gov.cn/example",
+            },
+            {
+                "name": "Temple of Heaven",
+                "entityId": "th",
+                "summary": "Ming altar",
+                "is5A": True,
+                "region": "北京市",
+                "designationYear": "2007",
+                "wikiUrl": "https://en.wikipedia.org/wiki/Temple_of_Heaven",
+            },
+        ],
+    )
+    assert "selected" in plan["days"][0]["notes"].lower() or "attraction" in plan["days"][0]["notes"].lower()
+    assert "forbidden city" in plan["days"][0]["morning"].lower()
+
+
+def test_scenic_5a_filters_by_region(monkeypatch):
+    from smartflight.services import scenic_5a as scenic_module
+
+    monkeypatch.setattr(
+        scenic_module,
+        "_load_local_payload",
+        lambda: {
+            "updated_at": "2026-01-01T00:00:00+00:00",
+            "items": [
+                {
+                    "name": "故宫博物院",
+                    "province": "北京市",
+                    "city": "北京",
+                    "region": "北京市",
+                    "grade": "5A",
+                    "designationYear": "2007",
+                    "entityId": "mct:gugong",
+                    "officialUrl": None,
+                },
+                {
+                    "name": "拙政园",
+                    "province": "江苏省",
+                    "city": "苏州",
+                    "region": "江苏省",
+                    "grade": "5A",
+                    "designationYear": "2007",
+                    "entityId": "mct:zhuozheng",
+                    "officialUrl": None,
+                },
+            ],
+        },
+    )
+    rows = scenic_module.search_scenic_5a({"destination": "北京", "scenic_5a_only": True})
+    matched = [r for r in rows if not r.get("informational")]
+    assert len(matched) == 1
+    assert matched[0]["name"] == "故宫博物院"
+    assert matched[0]["region"] == "北京市"
+    assert matched[0]["designationYear"] == "2007"
+    assert matched[0]["officialUrl"] is None

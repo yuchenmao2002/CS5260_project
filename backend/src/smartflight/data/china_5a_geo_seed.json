@@ -1,0 +1,94 @@
+{
+  "schema_version": 1,
+  "note": "Curated wiki/coords for major national 5A sites. Merged into local catalog at read time.",
+  "by_name_contains": {
+    "故宫博物院": {
+      "wikiUrl": "https://zh.wikipedia.org/wiki/%E6%95%85%E5%AE%AB",
+      "wikipediaTitle": "故宫",
+      "latitude": 39.916345,
+      "longitude": 116.397155,
+      "coordinateRole": "representative",
+      "mapUrl": "https://www.openstreetmap.org/?mlat=39.916345&mlon=116.397155#map=15/39.916345/116.397155"
+    },
+    "天坛公园": {
+      "wikiUrl": "https://zh.wikipedia.org/wiki/%E5%A4%A9%E5%9D%9B",
+      "wikipediaTitle": "天坛",
+      "latitude": 39.8822,
+      "longitude": 116.4066,
+      "coordinateRole": "representative",
+      "mapUrl": "https://www.openstreetmap.org/?mlat=39.8822&mlon=116.4066#map=15/39.8822/116.4066"
+    },
+    "颐和园": {
+      "wikiUrl": "https://zh.wikipedia.org/wiki/%E9%A2%90%E5%92%8C%E5%9B%AD",
+      "wikipediaTitle": "颐和园",
+      "latitude": 39.9999,
+      "longitude": 116.2755,
+      "coordinateRole": "representative",
+      "mapUrl": "https://www.openstreetmap.org/?mlat=39.9999&mlon=116.2755#map=14/39.9999/116.2755"
+    },
+    "八达岭": {
+      "wikiUrl": "https://zh.wikipedia.org/wiki/%E5%85%AB%E8%BE%BE%E5%B2%AD",
+      "wikipediaTitle": "八达岭",
+      "latitude": 40.3594,
+      "longitude": 116.0204,
+      "coordinateRole": "representative",
+      "mapUrl": "https://www.openstreetmap.org/?mlat=40.3594&mlon=116.0204#map=14/40.3594/116.0204"
+    },
+    "武陵源": {
+      "wikiUrl": "https://zh.wikipedia.org/wiki/%E6%AD%A6%E9%99%B5%E6%BA%90",
+      "wikipediaTitle": "武陵源",
+      "latitude": 29.3456,
+      "longitude": 110.4794,
+      "coordinateRole": "representative",
+      "mapUrl": "https://www.openstreetmap.org/?mlat=29.3456&mlon=110.4794#map=12/29.3456/110.4794"
+    },
+    "天门山": {
+      "wikiUrl": "https://zh.wikipedia.org/wiki/%E5%A4%A9%E9%97%A8%E5%B1%B1",
+      "wikipediaTitle": "天门山",
+      "latitude": 29.05,
+      "longitude": 110.479,
+      "coordinateRole": "representative",
+      "mapUrl": "https://www.openstreetmap.org/?mlat=29.05&mlon=110.479#map=12/29.05/110.479"
+    },
+    "九寨沟": {
+      "wikiUrl": "https://zh.wikipedia.org/wiki/%E4%B9%9D%E5%AF%A8%E6%B2%9F",
+      "wikipediaTitle": "九寨沟",
+      "latitude": 33.2601,
+      "longitude": 103.918,
+      "coordinateRole": "representative",
+      "mapUrl": "https://www.openstreetmap.org/?mlat=33.2601&mlon=103.918#map=11/33.2601/103.918"
+    },
+    "黄山风景区": {
+      "wikiUrl": "https://zh.wikipedia.org/wiki/%E9%BB%84%E5%B1%B1",
+      "wikipediaTitle": "黄山",
+      "latitude": 30.1342,
+      "longitude": 118.1642,
+      "coordinateRole": "representative",
+      "mapUrl": "https://www.openstreetmap.org/?mlat=30.1342&mlon=118.1642#map=12/30.1342/118.1642"
+    },
+    "桂林漓江": {
+      "wikiUrl": "https://zh.wikipedia.org/wiki/%E6%BC%93%E6%B1%9F",
+      "wikipediaTitle": "漓江",
+      "latitude": 25.2736,
+      "longitude": 110.2900,
+      "coordinateRole": "representative",
+      "mapUrl": "https://www.openstreetmap.org/?mlat=25.2736&mlon=110.2900#map=11/25.2736/110.2900"
+    },
+    "兵马俑": {
+      "wikiUrl": "https://zh.wikipedia.org/wiki/%E7%A7%A6%E5%A7%8B%E7%9A%87%E9%99%B5",
+      "wikipediaTitle": "秦始皇陵",
+      "latitude": 34.3845,
+      "longitude": 109.2785,
+      "coordinateRole": "representative",
+      "mapUrl": "https://www.openstreetmap.org/?mlat=34.3845&mlon=109.2785#map=14/34.3845/109.2785"
+    },
+    "西湖": {
+      "wikiUrl": "https://zh.wikipedia.org/wiki/%E8%A5%BF%E6%B9%96_(%E6%9D%AD%E5%B7%9E)",
+      "wikipediaTitle": "西湖 (杭州)",
+      "latitude": 30.242,
+      "longitude": 120.148,
+      "coordinateRole": "representative",
+      "mapUrl": "https://www.openstreetmap.org/?mlat=30.242&mlon=120.148#map=13/30.242/120.148"
+    }
+  }
+}

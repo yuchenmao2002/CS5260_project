@@ -12,36 +12,68 @@ from smartflight.services.trip_discussion import find_departure_city
 logger = logging.getLogger(__name__)
 
 # Common cities only — a cache / fast path. Unknown places resolve via LLM.
+# Keys are matched case-insensitively; include Chinese aliases for offline lookup.
 CITY_AIRPORTS: dict[str, list[str]] = {
     "Tokyo": ["NRT", "HND"],
+    "东京": ["NRT", "HND"],
     "Osaka": ["KIX", "ITM"],
+    "大阪": ["KIX", "ITM"],
     "Kyoto": ["KIX"],
+    "京都": ["KIX"],
     "Singapore": ["SIN"],
+    "新加坡": ["SIN"],
     # PVG is the international hub; SHA is mostly domestic and wastes search slots.
     "Shanghai": ["PVG"],
+    "上海": ["PVG"],
     "Beijing": ["PEK", "PKX"],
+    "北京": ["PEK", "PKX"],
     "Hong Kong": ["HKG"],
+    "香港": ["HKG"],
     "Taipei": ["TPE"],
+    "台北": ["TPE"],
     "Seoul": ["ICN", "GMP"],
+    "首尔": ["ICN", "GMP"],
     "Bangkok": ["BKK"],
+    "曼谷": ["BKK"],
     "Paris": ["CDG", "ORY"],
+    "巴黎": ["CDG", "ORY"],
     "London": ["LHR", "LGW"],
+    "伦敦": ["LHR", "LGW"],
     "New York": ["JFK", "EWR", "LGA"],
+    "纽约": ["JFK", "EWR", "LGA"],
     "Sydney": ["SYD"],
+    "悉尼": ["SYD"],
     "Rome": ["FCO"],
     "Barcelona": ["BCN"],
     "Bali": ["DPS"],
     "Dubai": ["DXB"],
     "Sapporo": ["CTS"],
     "Chengdu": ["CTU", "TFU"],
+    "成都": ["CTU", "TFU"],
     "Chongqing": ["CKG"],
+    "重庆": ["CKG"],
     "Guangzhou": ["CAN"],
+    "广州": ["CAN"],
     "Shenzhen": ["SZX"],
+    "深圳": ["SZX"],
     "Hangzhou": ["HGH"],
+    "杭州": ["HGH"],
     "Xi'an": ["XIY"],
+    "西安": ["XIY"],
     "Nanjing": ["NKG"],
+    "南京": ["NKG"],
     "Wuhan": ["WUH"],
+    "武汉": ["WUH"],
     "Kunming": ["KMG"],
+    "昆明": ["KMG"],
+    "Guilin": ["KWL"],
+    "桂林": ["KWL"],
+    "Zhangjiajie": ["DYG"],
+    "张家界": ["DYG"],
+    "Xiamen": ["XMN"],
+    "厦门": ["XMN"],
+    "Sanya": ["SYX"],
+    "三亚": ["SYX"],
 }
 
 _AIRPORT_CACHE: dict[str, list[str]] = {}
@@ -89,7 +121,7 @@ def clear_airport_cache() -> None:
 def _llm_resolve_airports(city: str) -> list[str]:
     from smartflight.config import settings
 
-    if not settings.openai_enabled:
+    if not settings.llm_enabled:
         return []
     try:
         from smartflight.services.llm import fast_model, get_llm_client
@@ -170,10 +202,19 @@ def enrich_flight_state_from_trip(state: dict, extracted: dict | None = None) ->
     from_airport = previous_query.get("from_airport")
     to_airports = list(previous_query.get("to_airports") or [])
 
+    from smartflight.services.trip_context import sync_trip_dates
+
+    sync_trip_dates(brief)
+
     origin_codes = airports_for_city(origin_city)
+    from_airports = list(previous_query.get("from_airports") or [])
     if origin_codes:
+        # City-level multi-airport: keep the full set (e.g. Chengdu → CTU+TFU).
+        from_airports = list(origin_codes)
         if not from_airport or from_airport not in origin_codes:
             from_airport = origin_codes[0]
+    elif from_airport and not from_airports:
+        from_airports = [from_airport]
 
     dest_codes = airports_for_city(dest_city)
     if dest_codes:
@@ -184,20 +225,21 @@ def enrich_flight_state_from_trip(state: dict, extracted: dict | None = None) ->
     elif not to_airports:
         to_airports = []
 
-    departure_date = brief.get("start_date") or previous_query.get("departure_date")
-    return_date = brief.get("end_date") or previous_query.get("return_date")
+    departure_date = brief.get("departure_date") or brief.get("start_date") or previous_query.get("departure_date")
+    return_date = brief.get("return_date") or brief.get("end_date") or previous_query.get("return_date")
     passengers = brief.get("travelers") or previous_query.get("passengers") or 1
     trip = previous_query.get("trip") or ("round_trip" if return_date else "one_way")
 
     partial = {
         "from_airport": from_airport,
+        "from_airports": from_airports or None,
         "to_airports": to_airports or None,
         "departure_date": departure_date,
         "return_date": return_date,
         "passengers": passengers,
         "seat_classes": previous_query.get("seat_classes") or "economy",
         "trip": trip,
-        "is_multi_destination": False,
+        "is_multi_destination": len(to_airports or []) > 1,
         "description_of_recommendation": previous_query.get("description_of_recommendation"),
     }
     partial = {key: value for key, value in partial.items() if value not in (None, [], "")}

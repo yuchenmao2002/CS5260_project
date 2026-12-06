@@ -1,0 +1,6 @@
+{
+  "schema_version": 2,
+  "updated_at": "2026-04-06T00:00:00+00:00",
+  "note": "DEPRECATED. Artificial route bands removed — not verified quotes. Production uses quote_store SQLite only.",
+  "routes": {}
+}

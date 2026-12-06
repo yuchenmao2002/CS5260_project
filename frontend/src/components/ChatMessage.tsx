@@ -1,6 +1,6 @@
 import { FlightFilters } from './FlightFilters'
 import { TripResults } from './TripResults'
-import type { FilterTag, FlightOption, HotelStay, ItineraryPlan } from '../types'
+import type { AttractionPlace, FilterTag, FlightOption, HotelStay, ItineraryPlan } from '../types'
 
 interface ChatMessageProps {
   messageId?: string
@@ -8,6 +8,7 @@ interface ChatMessageProps {
   content: string
   flights?: FlightOption[]
   hotels?: HotelStay[]
+  attractions?: AttractionPlace[]
   itinerary?: ItineraryPlan
   resultSetId?: string
   descriptionOfRecommendation?: string
@@ -23,6 +24,7 @@ export function ChatMessage({
   content,
   flights,
   hotels,
+  attractions,
   itinerary,
   resultSetId,
   descriptionOfRecommendation,
@@ -32,7 +34,9 @@ export function ChatMessage({
   bookingState,
 }: ChatMessageProps) {
   const hasFlights = Boolean(flights && flights.length > 0)
-  const hasTrip = Boolean(itinerary || (hotels && hotels.length > 0))
+  const hasTrip = Boolean(
+    itinerary || (hotels && hotels.length > 0) || (attractions && attractions.length > 0),
+  )
 
   if (hasTrip) {
     return (
@@ -40,7 +44,7 @@ export function ChatMessage({
         <div className="bubble">
           <p>{content}</p>
         </div>
-        <TripResults itinerary={itinerary} hotels={hotels} />
+        <TripResults itinerary={itinerary} hotels={hotels} attractions={attractions} />
         {hasFlights ? (
           <div className="message-flights-block" ref={filtersRef}>
             <FlightFilters

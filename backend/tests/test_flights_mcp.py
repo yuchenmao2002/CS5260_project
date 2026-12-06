@@ -119,8 +119,11 @@ def test_search_round_trip_combines_outbound_and_return(monkeypatch):
     choice = result[0]
     assert choice["trip"] == "round_trip"
     assert choice["flights_2"][0].flight_number == "SQ639"
-    assert choice["price"] == 500.0
-    assert choice["price_2"] == 450.0
+    # Step-2 price is the full round-trip total — do not add outbound list price.
+    assert choice["price"] == 450.0
+    assert choice["price_2"] is None
+    assert (choice.get("evidence") or {}).get("outbound_list_price") == 500
+    assert (choice.get("evidence") or {}).get("round_trip_total_price") == 450
 
 
 def test_call_tool_rejects_missing_local_repo(monkeypatch):

@@ -26,21 +26,29 @@ USER_AGENT = (
 def search_web(query: str, *, limit: int = 6) -> dict:
     """Run a new web search. This function does not store results."""
     retrieved_at = datetime.now(timezone.utc).isoformat()
+    chinese_query = bool(any("\u4e00" <= ch <= "\u9fff" for ch in (query or "")))
     headers = {
         "User-Agent": USER_AGENT,
         "Cache-Control": "no-cache",
         "Pragma": "no-cache",
-        "Accept-Language": "en-US,en;q=0.9",
+        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.5" if chinese_query else "en-US,en;q=0.9",
     }
     hits: list[dict] = []
+    providers: list[dict] = []
     try:
         with httpx.Client(timeout=12.0, follow_redirects=True, headers=headers) as client:
-            hits = _search_duckduckgo(client, query, limit=limit)
+            ddg_hits, ddg_meta = _search_duckduckgo(client, query, limit=limit)
+            providers.append(ddg_meta)
+            hits = ddg_hits
             if len(hits) < max(2, limit // 2):
-                bing_hits = _search_bing(client, query, limit=limit)
+                bing_hits, bing_meta = _search_bing(client, query, limit=limit)
+                providers.append(bing_meta)
                 hits = _merge_hits(hits, bing_hits, limit=limit)
             if len(hits) < max(2, limit // 2):
-                wiki_hits = _search_wikipedia(client, query, limit=limit)
+                wiki_hits, wiki_meta = _search_wikipedia(
+                    client, query, limit=limit, lang="zh" if chinese_query else "en"
+                )
+                providers.append(wiki_meta)
                 hits = _merge_hits(hits, wiki_hits, limit=limit)
     except Exception:
         logger.warning("Live web search failed", extra={"query": query}, exc_info=True)
@@ -49,6 +57,8 @@ def search_web(query: str, *, limit: int = 6) -> dict:
     return {
         "query": query,
         "retrieved_at": retrieved_at,
+        "cache": "disabled",
+        "providers": providers,
         "hits": hits,
     }
 
@@ -68,35 +78,49 @@ def _merge_hits(primary: list[dict], secondary: list[dict], *, limit: int) -> li
     return merged[:limit]
 
 
-def _search_duckduckgo(client: httpx.Client, query: str, *, limit: int) -> list[dict]:
+def _search_duckduckgo(client: httpx.Client, query: str, *, limit: int) -> tuple[list[dict], dict]:
+    meta = {"provider": "duckduckgo", "http_status": None, "hit_count": 0, "error": None}
     try:
         response = client.post(
             DDG_URL,
             data={"q": query, "kl": "wt-wt"},
             headers={"Cache-Control": "no-cache", "Pragma": "no-cache"},
         )
+        meta["http_status"] = response.status_code
         response.raise_for_status()
-        return _parse_duckduckgo(response.text, limit=limit)
-    except Exception:
+        hits = _parse_duckduckgo(response.text, limit=limit)
+        meta["hit_count"] = len(hits)
+        return hits, meta
+    except Exception as exc:
+        meta["error"] = type(exc).__name__
         logger.info("DuckDuckGo search unavailable; trying fallbacks", extra={"query": query})
-        return []
+        return [], meta
 
 
-def _search_bing(client: httpx.Client, query: str, *, limit: int) -> list[dict]:
+def _search_bing(client: httpx.Client, query: str, *, limit: int) -> tuple[list[dict], dict]:
+    meta = {"provider": "bing", "http_status": None, "hit_count": 0, "error": None}
     try:
         response = client.get(BING_URL, params={"q": query})
+        meta["http_status"] = response.status_code
         response.raise_for_status()
-        return _parse_bing(response.text, limit=limit)
-    except Exception:
+        hits = _parse_bing(response.text, limit=limit)
+        meta["hit_count"] = len(hits)
+        return hits, meta
+    except Exception as exc:
+        meta["error"] = type(exc).__name__
         logger.info("Bing search unavailable", extra={"query": query})
-        return []
+        return [], meta
 
 
-def _search_wikipedia(client: httpx.Client, query: str, *, limit: int) -> list[dict]:
+def _search_wikipedia(
+    client: httpx.Client, query: str, *, limit: int, lang: str = "en"
+) -> tuple[list[dict], dict]:
     """Use Wikipedia open search as a live fallback when HTML search engines fail."""
+    host = "zh.wikipedia.org" if lang == "zh" else "en.wikipedia.org"
+    meta = {"provider": f"wikipedia_{lang}", "http_status": None, "hit_count": 0, "error": None}
     try:
         response = client.get(
-            "https://en.wikipedia.org/w/api.php",
+            f"https://{host}/w/api.php",
             params={
                 "action": "opensearch",
                 "search": query,
@@ -105,6 +129,7 @@ def _search_wikipedia(client: httpx.Client, query: str, *, limit: int) -> list[d
                 "format": "json",
             },
         )
+        meta["http_status"] = response.status_code
         response.raise_for_status()
         payload = response.json()
         titles = payload[1] if len(payload) > 1 else []
@@ -117,12 +142,16 @@ def _search_wikipedia(client: httpx.Client, query: str, *, limit: int) -> list[d
                     "title": title,
                     "url": urls[index] if index < len(urls) else None,
                     "snippet": descriptions[index] if index < len(descriptions) else "",
+                    "provider": f"wikipedia_{lang}",
                 }
             )
-        return hits[:limit]
-    except Exception:
+        hits = hits[:limit]
+        meta["hit_count"] = len(hits)
+        return hits, meta
+    except Exception as exc:
+        meta["error"] = type(exc).__name__
         logger.info("Wikipedia search unavailable", extra={"query": query})
-        return []
+        return [], meta
 
 
 def _parse_duckduckgo(html: str, *, limit: int) -> list[dict]:

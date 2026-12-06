@@ -41,6 +41,11 @@ from smartflight.services.progress import (
 )
 from smartflight.services.recommendation_text import rephrase_recommendation_as_assistant
 from smartflight.logging_config import copy_request_context, get_request_context, set_request_context
+from smartflight.services.turn_decision import (
+    HISTORY_LIMIT,
+    business_ops,
+    turn_execution_intent,
+)
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -49,10 +54,91 @@ ALERT_HINTS = ("notify", "email me", "alert me", "let me know", "send me")
 CANCEL_ALERT_HINTS = ("do not notify", "don't notify", "stop notify", "stop notifying", "cancel alert", "stop alert")
 
 
+def _compact_attraction_summary(attractions: list | None) -> list[dict]:
+    rows: list[dict] = []
+    for index, item in enumerate(attractions or [], start=1):
+        if not isinstance(item, dict):
+            continue
+        rows.append(
+            {
+                "display_index": index,
+                "entityId": item.get("entityId") or item.get("id"),
+                "name": item.get("name"),
+                "is5A": item.get("is5A"),
+            }
+        )
+    return rows[:12]
+
+
+def _persist_assistant_turn(session_id: str, result: dict, response: ChatResponse) -> None:
+    """Write assistant reply + compact cards onto the latest history turn for understand_turn."""
+    try:
+        from smartflight.agent.agent import graph
+
+        snapshot = graph.get_state({"configurable": {"thread_id": session_id}})
+        values = getattr(snapshot, "values", None) or {}
+        history = list(values.get("history") or result.get("history") or [])
+        if not history:
+            history = [
+                {
+                    "user_input": result.get("user_input"),
+                    "trip_brief": result.get("trip_brief"),
+                    "trip_clarification": result.get("trip_clarification"),
+                    "turn_decision": result.get("turn_decision"),
+                }
+            ]
+        last = dict(history[-1])
+        last["assistant_reply"] = (response.reply or "")[:2000]
+        last["attraction_summary"] = _compact_attraction_summary(
+            response.attractions
+            if isinstance(response.attractions, list)
+            else result.get("attraction_choices")
+        )
+        itin = response.itinerary
+        if itin is not None:
+            last["selected_attraction_ids"] = list(
+                getattr(itin, "selected_attraction_ids", None)
+                or (itin.get("selected_attraction_ids") if isinstance(itin, dict) else [])
+                or []
+            )
+        elif result.get("itinerary_plan"):
+            last["selected_attraction_ids"] = list(
+                (result.get("itinerary_plan") or {}).get("selected_attraction_ids") or []
+            )
+        if result.get("turn_decision"):
+            last["turn_decision"] = result.get("turn_decision")
+        tc = result.get("trip_clarification")
+        if tc:
+            last["trip_clarification"] = tc
+        history[-1] = last
+        graph.update_state(
+            {"configurable": {"thread_id": session_id}},
+            {"history": history[-HISTORY_LIMIT:]},
+        )
+    except Exception:
+        logger.warning(
+            "Failed to persist assistant history turn",
+            extra={"session_id": session_id},
+            exc_info=True,
+        )
+
+
+class UserPreferencesPayload(BaseModel):
+    homeCity: str | None = None
+    hotelStars: int | float | None = None
+    hotelBudgetPerNight: int | float | None = None
+    hotelBudgetCurrency: str | None = None
+    directOnly: bool | None = None
+    interests: str | None = None
+    pace: str | None = None
+
+
 class ChatContext(BaseModel):
     timeZone: str | None = None
     location: str | None = None
     filters: list[dict[str, str]] | None = None
+    preferences: UserPreferencesPayload | None = None
+    userId: str | None = None
 
 class ChatRequest(BaseModel):
     """Chat request body."""
@@ -82,6 +168,25 @@ class FlightOption(BaseModel):
     tripType: str
     legs: list[FlightLeg]
     bookingUrl: str | None = None
+    dataMode: str | None = None
+    quoteStatus: str | None = None
+    summary: str | None = None
+    fromAirport: str | None = None
+    toAirport: str | None = None
+    outboundOrigin: str | None = None
+    outboundDestination: str | None = None
+    returnOrigin: str | None = None
+    returnDestination: str | None = None
+    departureDate: str | None = None
+    returnDate: str | None = None
+    currency: str | None = None
+    priceLow: float | None = None
+    priceHigh: float | None = None
+    priceSource: str | None = None
+    priceBasis: str | None = None
+    itineraryCompatibility: str | None = None
+    compatibilityNotes: list[str] | None = None
+    sampleCount: int | None = None
 
 
 class HotelStay(BaseModel):
@@ -89,12 +194,61 @@ class HotelStay(BaseModel):
     name: str
     area: str | None = None
     pricePerNight: float | None = None
+    priceLow: float | None = None
+    priceHigh: float | None = None
+    stayTotalLow: float | None = None
+    stayTotalHigh: float | None = None
+    nights: int | None = None
+    rooms: int | None = None
     currency: str | None = None
     stars: float | None = None
+    starsSource: str | None = None
+    guestRating: float | None = None
     bookingUrl: str
+    googleHotelsUrl: str | None = None
+    bookingComUrl: str | None = None
     sourceUrl: str | None = None
     summary: str | None = None
     searchedAt: str
+    quoteStatus: str | None = None
+    priceSource: str | None = None
+    dataMode: str | None = None
+    checkIn: str | None = None
+    checkOut: str | None = None
+    travelers: int | None = None
+
+
+class AttractionPlace(BaseModel):
+    id: str
+    name: str
+    summary: str | None = None
+    latitude: float | None = None
+    longitude: float | None = None
+    distanceKm: float | None = None
+    wikiUrl: str | None = None
+    mapUrl: str | None = None
+    searchMapUrl: str | None = None
+    is5A: bool = False
+    region: str | None = None
+    designationYear: str | None = None
+    officialUrl: str | None = None
+    searchedAt: str
+    catalogUpdatedAt: str | None = None
+    catalogTotal: int | None = None
+    dataMode: str | None = None
+    entityId: str | None = None
+    geoStatus: str | None = None
+    geoSource: str | None = None
+    mapLinkKind: str | None = None
+    coordinateRole: str | None = None
+    wikipediaTitle: str | None = None
+    wikipediaPageId: str | None = None
+    wikidataId: str | None = None
+    entityRelation: str | None = None
+    mapTargetLabel: str | None = None
+    mapTargetTitle: str | None = None
+    coordinateSource: str | None = None
+    usedNominatim: bool | None = None
 
 
 class ItineraryDay(BaseModel):
@@ -105,6 +259,10 @@ class ItineraryDay(BaseModel):
     afternoon: str
     evening: str
     notes: str | None = None
+    morning_entity_id: str | None = None
+    afternoon_entity_id: str | None = None
+    evening_entity_id: str | None = None
+    estimated_hours: float | None = None
 
 
 class ItineraryPlan(BaseModel):
@@ -112,9 +270,21 @@ class ItineraryPlan(BaseModel):
     summary: str
     days: list[ItineraryDay]
     weather: str | None = None
-    searchedAt: str
+    searchedAt: str | None = None
+    generatedAt: str | None = None
     sources: list[str] = Field(default_factory=list)
     note: str | None = None
+    task_id: str | None = None
+    itinerary_id: str | None = None
+    source_result_set_ids: list[str] = Field(default_factory=list)
+    selected_attraction_ids: list[str] = Field(default_factory=list)
+    brief_version: str | None = None
+    constraint_unsatisfied: bool | None = None
+    quality_unsatisfied: bool | None = None
+    quality: dict | None = None
+    validation: dict | None = None
+    planning_audit: dict | None = None
+    dataMode: str | None = None
 
 
 class ChatResponse(BaseModel):
@@ -127,18 +297,24 @@ class ChatResponse(BaseModel):
     alertStatus: str | None = None
     description_of_recommendation: str | None = None
     hotels: list[HotelStay] | None = None
+    attractions: list[AttractionPlace] | None = None
     itinerary: ItineraryPlan | None = None
     intent: dict | None = None
+    taskId: str | None = None
+    briefVersion: str | None = None
 
 
 class BookingUrlRequest(BaseModel):
     session_id: str
     result_set_id: str
     flight_id: str
+    expected_price: float | None = None
 
 
 class BookingUrlResponse(BaseModel):
     bookingUrl: str
+    verified: bool = True
+    currentPrice: float | None = None
 
 
 class TestEmailRequest(BaseModel):
@@ -189,7 +365,13 @@ def _build_intent(result: dict) -> dict:
         "trip_brief": result.get("trip_brief"),
         "trip_clarification": result.get("trip_clarification"),
         "error_message": result.get("error_message"),
+        "turn_decision": result.get("turn_decision"),
     }
+
+
+def _completed_event(session_id: str, result: dict, response: ChatResponse) -> dict:
+    _persist_assistant_turn(session_id, result, response)
+    return {"type": "completed", "data": response}
 
 
 def _build_route_info(query: dict) -> str:
@@ -219,38 +401,236 @@ def _live_travel_text(result: dict) -> str:
     chinese = (result.get("trip_brief") or {}).get("language") == "zh"
     parts: list[str] = []
     itinerary = result.get("itinerary_plan") or {}
-    hotels = result.get("hotel_choices") or []
+    hotels = [h for h in (result.get("hotel_choices") or []) if isinstance(h, dict)]
+    attractions = [
+        a
+        for a in (result.get("attraction_choices") or [])
+        if isinstance(a, dict)
+        and not a.get("informational")
+        and a.get("placeKind") != "search_outcome"
+    ]
+    info = [
+        a
+        for a in (result.get("attraction_choices") or [])
+        if isinstance(a, dict)
+        and (a.get("informational") or a.get("placeKind") == "search_outcome")
+    ]
     if itinerary:
         parts.append(
-            "下面是本轮重新搜索的行程（开放时间/票价仅在结果里写明时列出）。"
+            "下面是本轮行程建议（开放时间/票价请出行前确认）。"
             if chinese
-            else "Below is this turn's live itinerary. Hours and ticket prices appear only when the search stated them."
+            else "Below is this turn's itinerary suggestion — confirm hours/tickets before travel."
         )
     if hotels:
         parts.append(
-            f"酒店也已重新搜索，共 {len(hotels)} 个入口；没有写明的房价不会估计。"
+            "住宿预算与预订入口见下方卡片（非实时核验报价）。"
             if chinese
-            else f"Hotels were searched again ({len(hotels)} options). Missing nightly rates were not estimated."
+            else "Stay budget and booking links are below (not verified live quotes)."
         )
-    return " ".join(parts)
+    if attractions:
+        parts.append(
+            f"景点查询结果 {len(attractions)} 处，详见卡片。"
+            if chinese
+            else f"Attraction results: {len(attractions)} — see cards."
+        )
+    err = (result.get("error_message") or "").strip()
+    # Prefer a single informational outcome summary; avoid duplicating it with card text.
+    if err:
+        parts.append(err)
+    elif info:
+        summary = (info[0].get("summary") or "").strip()
+        if summary:
+            parts.append(summary)
+    return "\n\n".join(parts) if (err or info) else " ".join(parts)
+
+
+def _finalize_reply(result: dict, fallback: str | None) -> str:
+    """Grounded LLM synthesis over verified facts; falls back to template text."""
+    from smartflight.services.response_synth import synthesize_grounded_reply
+
+    return synthesize_grounded_reply(result, fallback=fallback)
+
+
+def _scope_turn_results(result: dict) -> dict:
+    """Drop sticky LangGraph history cards that this turn did not execute.
+
+    travel_intent may still list historical products; only business_ops /
+    execution_intent authorize attaching itinerary / attractions / hotels / flights.
+    """
+    scoped = dict(result)
+    decision = scoped.get("turn_decision") if isinstance(scoped.get("turn_decision"), dict) else {}
+    ops = business_ops(scoped)
+    execution = turn_execution_intent(scoped)
+    # When TurnDecision is absent (legacy/demo), keep existing payload.
+    if not decision and not ops:
+        return scoped
+
+    if not execution.get("wants_hotels") and "hotel_search" not in ops:
+        scoped["hotel_choices"] = None
+    if not execution.get("wants_itinerary") and "plan_itinerary" not in ops:
+        scoped["itinerary_plan"] = None
+    attraction_ops = {
+        "attractions_search",
+        "rating_fact_check",
+        "attraction_intro",
+        "compare",
+        "select_attractions",
+    }
+    if not execution.get("wants_attractions") and not (ops & attraction_ops):
+        scoped["attraction_choices"] = None
+    if not execution.get("wants_flights") and "flight_search" not in ops:
+        scoped["flight_choices"] = None
+    return scoped
 
 
 def _with_live_travel(response: ChatResponse, result: dict) -> ChatResponse:
+    result = _scope_turn_results(result)
     hotels = result.get("hotel_choices") or None
+    raw_attractions = result.get("attraction_choices")
+    # None = field omitted by older nodes; [] = intentional no cards this turn.
+    attractions = raw_attractions if isinstance(raw_attractions, list) else None
     itinerary = result.get("itinerary_plan")
-    if not hotels and not itinerary:
+    if not hotels and not itinerary and not attractions:
         return response
-    extra = _live_travel_text(result)
+    # Reply text is owned by grounded synthesis / discuss question — do not re-append
+    # the same outcome summary (prevents duplicate fact-check / catalog blurbs).
     reply = response.reply or ""
-    if extra and extra not in reply:
-        reply = f"{reply}\n\n{extra}".strip()
+    if not reply.strip():
+        reply = _live_travel_text(result)
+    itin_model = None
+    if itinerary:
+        # Drop nested validation blob / travel_estimates lists that are not in the schema.
+        slim = {
+            k: v
+            for k, v in itinerary.items()
+            if k
+            in {
+                "destination",
+                "summary",
+                "days",
+                "weather",
+                "searchedAt",
+                "generatedAt",
+                "sources",
+                "note",
+                "task_id",
+                "itinerary_id",
+                "source_result_set_ids",
+                "selected_attraction_ids",
+                "brief_version",
+                "constraint_unsatisfied",
+                "quality_unsatisfied",
+                "quality",
+                "validation",
+                "planning_audit",
+                "dataMode",
+            }
+        }
+        days = []
+        for day in slim.get("days") or []:
+            days.append(
+                {
+                    k: day.get(k)
+                    for k in (
+                        "day",
+                        "date",
+                        "title",
+                        "morning",
+                        "afternoon",
+                        "evening",
+                        "notes",
+                        "morning_entity_id",
+                        "afternoon_entity_id",
+                        "evening_entity_id",
+                        "estimated_hours",
+                    )
+                    if k in day or k in {"day", "title", "morning", "afternoon", "evening"}
+                }
+            )
+        slim["days"] = days
+        itin_model = ItineraryPlan(**slim)
     return response.model_copy(
         update={
             "reply": reply,
-            "hotels": [HotelStay(**item) for item in hotels] if hotels else None,
-            "itinerary": ItineraryPlan(**itinerary) if itinerary else None,
+            "hotels": [_hotel_payload(item) for item in hotels] if hotels else None,
+            "attractions": (
+                [AttractionPlace(**_attraction_payload(item)) for item in attractions]
+                if attractions
+                else None
+            ),
+            "itinerary": itin_model,
+            "taskId": result.get("trip_task_id") or (itinerary or {}).get("task_id"),
+            "briefVersion": result.get("trip_brief_version") or (itinerary or {}).get("brief_version"),
         }
     )
+
+
+def _hotel_payload(item: dict) -> HotelStay:
+    allowed = {
+        "id",
+        "name",
+        "area",
+        "pricePerNight",
+        "priceLow",
+        "priceHigh",
+        "stayTotalLow",
+        "stayTotalHigh",
+        "nights",
+        "rooms",
+        "currency",
+        "stars",
+        "starsSource",
+        "guestRating",
+        "bookingUrl",
+        "googleHotelsUrl",
+        "bookingComUrl",
+        "sourceUrl",
+        "summary",
+        "searchedAt",
+        "quoteStatus",
+        "priceSource",
+        "dataMode",
+        "checkIn",
+        "checkOut",
+        "travelers",
+    }
+    return HotelStay(**{k: item.get(k) for k in allowed if k in item or k in {"id", "name", "bookingUrl", "searchedAt"}})
+
+
+def _attraction_payload(item: dict) -> dict:
+    allowed = {
+        "id",
+        "name",
+        "summary",
+        "latitude",
+        "longitude",
+        "distanceKm",
+        "wikiUrl",
+        "mapUrl",
+        "searchMapUrl",
+        "is5A",
+        "region",
+        "designationYear",
+        "officialUrl",
+        "searchedAt",
+        "catalogUpdatedAt",
+        "catalogTotal",
+        "dataMode",
+        "entityId",
+        "geoStatus",
+        "geoSource",
+        "mapLinkKind",
+        "coordinateRole",
+        "wikipediaTitle",
+        "wikipediaPageId",
+        "wikidataId",
+        "entityRelation",
+        "mapTargetLabel",
+        "mapTargetTitle",
+        "coordinateSource",
+        "usedNominatim",
+    }
+    return {k: item.get(k) for k in allowed if k in item or k in {"id", "name", "searchedAt"}}
 
 
 def _new_progress_id(session_id: str) -> str:
@@ -333,9 +713,10 @@ def _iter_response_events(
 
     cancel_reply, cancel_status = _cancel_alerts_if_requested()
     if cancel_reply:
-        yield {
-            "type": "completed",
-            "data": ChatResponse(
+        yield _completed_event(
+            session_id,
+            result,
+            ChatResponse(
                 reply=cancel_reply,
                 flights=None,
                 resultSetId=None,
@@ -344,42 +725,92 @@ def _iter_response_events(
                 description_of_recommendation=None,
                 intent=intent,
             ),
-        }
+        )
         return
 
+    result = _scope_turn_results(result)
     trip_clarification = result.get("trip_clarification") or {}
     travel_intent = result.get("travel_intent") if isinstance(result.get("travel_intent"), dict) else {}
-    wants_flights = True if not travel_intent else bool(travel_intent.get("wants_flights", True))
-    wants_itinerary = bool(travel_intent.get("wants_itinerary")) if travel_intent else False
-    wants_hotels = bool(travel_intent.get("wants_hotels")) if travel_intent else False
-    trip_live = bool(result.get("hotel_choices") or result.get("itinerary_plan"))
+    execution = turn_execution_intent(result)
+    ops = business_ops(result)
+    # Prefer THIS-turn execution flags; fall back to sticky intent only when no TurnDecision.
+    if result.get("turn_decision") or ops:
+        wants_flights = bool(execution.get("wants_flights") or "flight_search" in ops)
+        wants_itinerary = bool(execution.get("wants_itinerary") or "plan_itinerary" in ops)
+        wants_hotels = bool(execution.get("wants_hotels") or "hotel_search" in ops)
+    elif travel_intent:
+        wants_flights = bool(travel_intent.get("wants_flights"))
+        wants_itinerary = bool(travel_intent.get("wants_itinerary"))
+        wants_hotels = bool(travel_intent.get("wants_hotels"))
+    else:
+        wants_flights = True
+        wants_itinerary = False
+        wants_hotels = False
+    trip_live = bool(
+        result.get("hotel_choices")
+        or result.get("itinerary_plan")
+        or result.get("attraction_choices")
+    )
     trip_ready = trip_clarification.get("action") in {"plan", "hold"} and (wants_itinerary or wants_hotels)
 
     if trip_clarification.get("action") == "discuss":
-        yield {
-            "type": "completed",
-            "data": ChatResponse(
-                reply=trip_clarification.get("question") or "Could you share a bit more about the trip?",
-                flights=None,
-                resultSetId=None,
-                alertId=None,
-                alertStatus=None,
-                description_of_recommendation=None,
-                intent=intent,
-            ),
-        }
+        draft = trip_clarification.get("question") or result.get("error_message") or (
+            "Could you share a bit more about the trip?"
+        )
+        reply = _finalize_reply(result, draft)
+        response = ChatResponse(
+            reply=reply,
+            flights=None,
+            resultSetId=None,
+            alertId=None,
+            alertStatus=None,
+            description_of_recommendation=None,
+            intent=intent,
+        )
+        # Fact-check / catalog discuss turns still attach cards when present.
+        if result.get("attraction_choices") or result.get("itinerary_plan") or result.get("hotel_choices"):
+            response = _with_live_travel(response, result)
+            # Avoid appending the same error/outcome text again after synthesis.
+            if response.reply and draft and draft in (response.reply or "") and result.get("error_message"):
+                # _with_live_travel may re-append; strip duplicate trailing error.
+                live = _live_travel_text(result)
+                if live and response.reply.endswith(live) and draft in live:
+                    response = response.model_copy(update={"reply": reply})
+        yield _completed_event(session_id, result, response)
         return
 
     if not wants_flights:
-        reply = _live_travel_text(result)
-        if not reply:
-            reply = trip_clarification.get("question") or (
-                "The confirmed trip brief is unchanged. Ask me to search hotels or rebuild the itinerary "
-                "and I will look up prices, hours, and weather again."
-            )
-        yield {
-            "type": "completed",
-            "data": _with_live_travel(
+        draft = _live_travel_text(result)
+        if not draft:
+            chinese = (result.get("trip_brief") or {}).get("language") == "zh"
+            if result.get("error_message"):
+                draft = result.get("error_message")
+            elif trip_clarification.get("question"):
+                draft = trip_clarification.get("question")
+            elif trip_clarification.get("action") == "hold":
+                draft = (
+                    "当前行程需求未改动。若要继续查景点/5A名录，请直接说明查询范围；"
+                    "若要重查酒店或重建行程，请明确说一声。"
+                    if chinese
+                    else (
+                        "The confirmed trip brief is unchanged. Ask to look up attractions/5A listings, "
+                        "or ask me to search hotels / rebuild the itinerary for live prices and hours."
+                    )
+                )
+            else:
+                draft = (
+                    "本轮没有新的可展示结果。可以换个查询范围，或说明要重建行程/重查酒店。"
+                    if chinese
+                    else (
+                        "No new displayable results this turn. Try a different lookup scope, "
+                        "or ask to rebuild the itinerary / search hotels."
+                    )
+                )
+        reply = _finalize_reply(result, draft)
+        yield _completed_event(
+            session_id,
+            result,
+            _with_live_travel(
                 ChatResponse(
                     reply=reply,
                     flights=None,
@@ -391,7 +822,7 @@ def _iter_response_events(
                 ),
                 result,
             ),
-        }
+        )
         return
 
     if intent.get("error_message"):
@@ -413,7 +844,7 @@ def _iter_response_events(
         )
         if trip_ready and trip_live:
             response = _with_live_travel(response, result)
-        yield {"type": "completed", "data": response}
+        yield _completed_event(session_id, result, response)
         return
 
     # Ask for missing flight fields, but still show hotel/itinerary if those are ready.
@@ -434,7 +865,7 @@ def _iter_response_events(
         )
         if trip_ready and trip_live:
             response = _with_live_travel(response, result)
-        yield {"type": "completed", "data": response}
+        yield _completed_event(session_id, result, response)
         return
 
     yield {
@@ -461,7 +892,57 @@ def _iter_response_events(
             query,
             flight_choices=graph_flights,
         )
-        reply = f"Found {len(graph_flights)} flight option(s) {route_info}. See details below."
+        live_quotes = [
+            c
+            for c in graph_flights
+            if isinstance(c, dict)
+            and c.get("quoteStatus") in {"live_quote", "quoted"}
+            and c.get("dataMode") == "live_flight_quote"
+        ]
+        hist = [
+            c
+            for c in graph_flights
+            if isinstance(c, dict) and c.get("quoteStatus") == "historical_reference"
+        ]
+        if live_quotes:
+            incompatible = sum(
+                1 for c in live_quotes if c.get("itineraryCompatibility") == "incompatible"
+            )
+            reply = (
+                f"找到 {len(live_quotes)} 个本轮核实航班报价 {route_info}。"
+                + (f"其中 {incompatible} 个与当前行程日期不完全兼容，已标注。" if incompatible else "")
+                + "价格为每人报价，请以预订页最终确认为准。"
+                if (result.get("trip_brief") or {}).get("language") == "zh"
+                else (
+                    f"Found {len(live_quotes)} verified live flight quote(s) {route_info}."
+                    + (
+                        f" {incompatible} may not fit the planned itinerary dates."
+                        if incompatible
+                        else ""
+                    )
+                    + " Prices are per person; confirm on the booking site."
+                )
+            )
+        elif hist:
+            reply = (
+                f"暂无本轮实时航班报价 {route_info}。已展示可追溯历史参考价与 Google Flights 入口；"
+                "搜索入口不计入真实航班结果。"
+                if (result.get("trip_brief") or {}).get("language") == "zh"
+                else (
+                    f"No live flight quotes {route_info}. Showing verified historical reference "
+                    "and a Google Flights entry — entries are not counted as live results."
+                )
+            )
+        else:
+            reply = (
+                f"暂无可靠机票报价 {route_info}。已提供 Google Flights 查询入口；"
+                "不会用估算数字填补。"
+                if (result.get("trip_brief") or {}).get("language") == "zh"
+                else (
+                    f"No reliable airfare {route_info}. Google Flights entry provided — "
+                    "no invented price figures."
+                )
+            )
         flight_options = [
             FlightOption(**format_graph_flight(choice, idx))
             for idx, choice in enumerate(graph_flights, start=1)
@@ -501,10 +982,19 @@ def _iter_response_events(
 
     description_of_recommendation = None
     if not is_progress_cancelled(progress_id):
+        live_count = len(
+            [
+                c
+                for c in (graph_flights or [])
+                if isinstance(c, dict)
+                and c.get("quoteStatus") in {"live_quote", "quoted"}
+                and c.get("dataMode") == "live_flight_quote"
+            ]
+        )
         description_of_recommendation = rephrase_recommendation_as_assistant(
             query.get("description_of_recommendation"),
             flight_query=query,
-            flight_count=len(flight_options) if flight_options else 0,
+            flight_count=live_count,
         )
 
     response = ChatResponse(
@@ -518,10 +1008,7 @@ def _iter_response_events(
     )
     if trip_clarification.get("action") == "plan":
         response = _with_live_travel(response, result)
-    yield {
-        "type": "completed",
-        "data": response,
-    }
+    yield _completed_event(session_id, result, response)
 
 
 def _run_chat_request_sync(
@@ -710,11 +1197,12 @@ async def booking_url(request: BookingUrlRequest):
         },
     )
     try:
-        booking_url_value = await run_in_threadpool(
+        booking_payload = await run_in_threadpool(
             resolve_booking_url,
             request.session_id,
             request.result_set_id,
             request.flight_id,
+            request.expected_price,
         )
     except HTTPException as exc:
         logger.warning(
@@ -738,7 +1226,7 @@ async def booking_url(request: BookingUrlRequest):
             "elapsed_ms": round((perf_counter() - start) * 1000, 1),
         },
     )
-    return BookingUrlResponse(bookingUrl=booking_url_value)
+    return BookingUrlResponse(**booking_payload)
 
 
 @router.post("/email/test", response_model=TestEmailResponse)

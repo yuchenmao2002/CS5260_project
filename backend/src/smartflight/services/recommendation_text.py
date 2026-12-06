@@ -44,7 +44,7 @@ def rephrase_recommendation_as_assistant(
     cleaned_raw_text = " ".join(raw_text.strip().split())
     fallback_text = _fallback_rephrase(cleaned_raw_text)
 
-    if not settings.openai_enabled:
+    if not settings.llm_enabled:
         return fallback_text
 
     client = get_llm_client()

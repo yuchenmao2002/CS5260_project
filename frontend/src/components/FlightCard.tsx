@@ -39,6 +39,21 @@ function splitAirportAndTime(value: string) {
   }
 }
 
+function routeFromLegs(flight: FlightOption) {
+  const first = flight.legs[0]
+  const last = flight.legs[flight.legs.length - 1]
+  const out = first ? splitAirportAndTime(first.departure) : null
+  const back = last ? splitAirportAndTime(last.arrival) : null
+  return {
+    from: flight.fromAirport || out?.airport || '—',
+    to: flight.toAirport || (flight.tripType === 'round_trip' && flight.legs.length > 1
+      ? splitAirportAndTime(flight.legs[0].arrival).airport
+      : back?.airport) || '—',
+    departureDate: flight.departureDate || (out?.time !== '--:--' ? out?.time : null) || null,
+    returnDate: flight.returnDate || null,
+  }
+}
+
 function FlightLegView({ leg, label }: { leg: FlightLeg, label?: string }) {
   const airlineMeta = getAirlineInfo(leg.airlineCode)
   const slug = airlineMeta?.slug
@@ -118,8 +133,104 @@ function FlightLegView({ leg, label }: { leg: FlightLeg, label?: string }) {
   )
 }
 
+function FlightSearchEntryCard({
+  flight,
+  mode,
+}: {
+  flight: FlightOption
+  mode: 'search_entry' | 'budget_estimate'
+}) {
+  const route = routeFromLegs(flight)
+  const tripLabel =
+    flight.tripType === 'round_trip'
+      ? 'Round trip'
+      : flight.tripType === 'one_way'
+        ? 'One way'
+        : flight.tripType.replace(/_/g, ' ')
+  const bookingHost = getBookingHost(flight.bookingUrl) || 'google.com'
+  const currency = flight.currency || 'SGD'
+  const hasBudget =
+    mode === 'budget_estimate' &&
+    (Number(flight.price) > 0 || (flight.priceLow != null && flight.priceHigh != null))
+  const priceLow = flight.priceLow
+  const priceHigh = flight.priceHigh
+  const source = flight.priceSource || 'llm_estimate'
+
+  return (
+    <div className="flight-card flight-card-search-entry">
+      <div className="flight-search-entry-body">
+        <div className="flight-search-entry-copy">
+          <span className="flight-search-entry-badge">
+            {flight.quoteStatus === 'historical_reference' || flight.dataMode === 'flight_historical_reference'
+              ? '历史核实报价（非本轮实时）'
+              : hasBudget
+                ? '历史参考价'
+                : '暂无可靠报价 · Google Flights 入口'}
+          </span>
+          <div className="flight-search-entry-route" aria-label="Flight route">
+            <span className="flight-airport-code">{route.from}</span>
+            <span className="flight-search-entry-arrow" aria-hidden="true">
+              →
+            </span>
+            <span className="flight-airport-code">{route.to}</span>
+          </div>
+          <p className="flight-search-entry-meta">
+            <span>{tripLabel}</span>
+            {route.departureDate ? <span>出发 {route.departureDate}</span> : null}
+            {route.returnDate ? <span>返回 {route.returnDate}</span> : null}
+            {hasBudget ? (
+              <span className="flight-search-entry-price">
+                {priceLow != null && priceHigh != null
+                  ? `参考 ${currency} ${priceLow}–${priceHigh}/人`
+                  : `参考 ${currency} ${Number.isInteger(flight.price) ? flight.price : flight.price.toFixed(0)}/人`}
+              </span>
+            ) : null}
+          </p>
+          <p className="flight-search-entry-note">
+            {flight.quoteStatus === 'historical_reference' || hasBudget
+              ? `可追溯历史报价（来源：${source}；样本 ${flight.sampleCount ?? '—'}）。非本轮实时报价；搜索入口不计入真实航班。`
+              : '暂无可靠报价，不会用估算数字填补。可打开 Google Flights 查询。'}
+          </p>
+        </div>
+        {flight.bookingUrl ? (
+          <a
+            className="book-btn flight-search-entry-cta"
+            href={flight.bookingUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            title={`在 ${bookingHost} 打开查询`}
+          >
+            打开 Google Flights 查询
+          </a>
+        ) : (
+          <span className="flight-search-entry-missing">暂无可用查询链接</span>
+        )}
+      </div>
+    </div>
+  )
+}
+
 export function FlightCard({ flight, isBooking = false, onBook }: FlightCardProps) {
   const bookingHost = getBookingHost(flight.bookingUrl)
+  const isSearchEntry =
+    flight.dataMode === 'flight_search_entry' || flight.quoteStatus === 'search_entry'
+  const isHistoricalOrUnavailable =
+    flight.dataMode === 'flight_budget_estimate' ||
+    flight.dataMode === 'flight_page_reference' ||
+    flight.dataMode === 'flight_historical_reference' ||
+    flight.dataMode === 'flight_unavailable' ||
+    flight.quoteStatus === 'historical_reference' ||
+    flight.quoteStatus === 'unavailable' ||
+    (flight.quoteStatus === 'estimated' && (!flight.legs || flight.legs.length === 0))
+
+  if (isSearchEntry || isHistoricalOrUnavailable) {
+    return (
+      <FlightSearchEntryCard
+        flight={flight}
+        mode={isHistoricalOrUnavailable ? 'budget_estimate' : 'search_entry'}
+      />
+    )
+  }
 
   return (
     <div className="flight-card">
@@ -141,28 +252,24 @@ export function FlightCard({ flight, isBooking = false, onBook }: FlightCardProp
           })}
         </div>
         <div className="flight-price-action">
-          <span className="price">SGD {flight.price}</span>
-          {flight.bookingUrl ? (
-            <a
-              className="book-btn"
-              href={flight.bookingUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              title={bookingHost ? `Search on ${bookingHost}` : 'Open Google Flights search'}
-            >
-              <span>Book Now</span>
-            </a>
-          ) : (
-            <button
-              className="book-btn"
-              type="button"
-              onClick={() => onBook?.(flight)}
-              disabled={isBooking}
-              title={isBooking ? `Fetching booking link for ${getFlightRouteLabel(flight)}` : 'Open Google Flights search'}
-            >
-              <span>{isBooking ? 'Opening...' : 'Book Now'}</span>
-            </button>
-          )}
+          <span className="price">
+            {flight.currency || 'SGD'} {flight.price}
+          </span>
+          <button
+            className="book-btn"
+            type="button"
+            onClick={() => onBook?.(flight)}
+            disabled={isBooking}
+            title={
+              isBooking
+                ? `Re-checking ${getFlightRouteLabel(flight)}`
+                : bookingHost
+                  ? `Verify price, then search on ${bookingHost}`
+                  : 'Verify price, then open Google Flights search'
+            }
+          >
+            <span>{isBooking ? 'Checking...' : 'Book Now'}</span>
+          </button>
         </div>
       </div>
     </div>

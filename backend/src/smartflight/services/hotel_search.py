@@ -1,174 +1,355 @@
-"""Hotel search that always reads a fresh web result set."""
+"""Hotel quotes: Playwright live → HTML live → historical store → unavailable + links."""
 
 from __future__ import annotations
 
-import re
-from urllib.parse import quote, urlencode
+import logging
+from datetime import datetime, timezone
+from urllib.parse import urlencode
 
-from smartflight.services.live_search import search_web
+from smartflight.config import settings
+from smartflight.services.price_estimate import hotel_reference_card
+from smartflight.services.quote_store import save_hotel_quote
+from smartflight.services.trip_context import sync_trip_dates
 
-HOTEL_HINT_RE = re.compile(
-    r"\b(hotel|hotels|ryokan|hostel|inn|resort|suite|lodging|accommodation|motel|宾馆|酒店|旅馆|民宿)\b",
-    re.I,
-)
-JUNK_HIT_RE = re.compile(
-    r"(词典|字典|百度百科|翻译|dictionary|wiktionary|cambridge\.org|iciba|"
-    r"bing\.com/dict|英语单词|什么意思|释义|pronunciation|"
-    r"\b(?:10|top)\s+best\b|\bthe\s+\d+\s+best\b|best\s+hotels\s+in|"
-    r"average\s+price|hotels?\s+in\s+.+\s+from|"
-    r"tokyo-to|city/jp/|/region/jp/|"
-    r"tripadvisor\.com/Hotels-|"
-    r"booking\.com/(?:city|region)/)",
-    re.I,
-)
-PROPERTY_URL_RE = re.compile(
-    r"booking\.com/hotel/|hotels\.com/ho[^/]*/|agoda\.com/.+/hotel|"
-    r"tripadvisor\.com/Hotel_Review|google\.com/travel/hotels/",
-    re.I,
-)
+logger = logging.getLogger(__name__)
 
 
 def search_hotels(brief: dict) -> list[dict]:
-    """Search hotels for this reply only. Previous prices are not an input.
+    """One accommodation card. Never invent prices via LLM or city preset tables."""
+    sync_trip_dates(brief)
+    if getattr(settings, "BROWSER_QUOTE_ENABLED", True) and getattr(
+        settings, "BROWSER_QUOTE_HOTELS_ENABLED", True
+    ):
+        live_pw = _try_playwright_hotel_quote(brief)
+        if live_pw:
+            return [live_pw]
+    live = _try_live_hotel_quote(brief)
+    if live:
+        return [live]
+    card = hotel_reference_card(brief)
+    card.setdefault("searchedAt", datetime.now(timezone.utc).isoformat())
+    return [card]
 
-    Nightly rates are never inferred from SEO snippets (those numbers are wrong).
-    Dated Booking.com / Google Hotels links are the price source of truth.
-    """
-    destination = brief.get("destination") or ""
-    check_in = brief.get("start_date")
-    check_out = brief.get("end_date")
+
+def _brief_query(brief: dict) -> dict:
+    destination = (brief.get("destination") or "").strip()
+    check_in = brief.get("check_in") or brief.get("start_date")
+    check_out = brief.get("check_out") or brief.get("end_date")
     travelers = int(brief.get("travelers") or 1)
+    rooms = int(brief.get("hotel_rooms") or 1)
     area = brief.get("hotel_area")
     if area and "hotel_area" in (brief.get("delegated") or []):
         area = None
-    budget = brief.get("hotel_budget_per_night")
-    currency = brief.get("hotel_budget_currency")
+    return {
+        "destination": destination,
+        "check_in": check_in,
+        "check_out": check_out,
+        "travelers": travelers,
+        "rooms": rooms,
+        "area": area,
+        "min_stars": brief.get("hotel_min_stars"),
+        "chinese": (brief.get("language") or "") == "zh",
+        "nights": int(brief.get("nights") or 1),
+    }
 
-    query_parts = [
-        f"{destination} hotels",
-        area or "",
-        "booking",
-        check_in or "",
-        check_out or "",
-    ]
-    if budget is not None and "hotel_budget" not in (brief.get("delegated") or []):
-        query_parts.append(f"{currency or ''}{budget} night".strip())
-    query = " ".join(part for part in query_parts if part).strip()
-    bundle = search_web(query, limit=8)
-    retrieved_at = bundle["retrieved_at"]
-    booking_url = _booking_url(destination, check_in, check_out, travelers)
-    google_url = _google_hotels_url(destination, check_in, check_out, travelers)
 
-    hotels: list[dict] = []
-    for index, hit in enumerate(bundle["hits"], start=1):
-        if not _looks_like_hotel(hit, destination):
-            continue
-        title = _clean_title(hit.get("title") or "")
-        if not title:
-            continue
-        hotels.append(
+def _booking_links(q: dict) -> tuple[str, str]:
+    from smartflight.services.hotel_google import google_hotels_search_url
+
+    query_destination = (
+        f"{q['destination']} {q['area']}".strip() if q.get("area") else q["destination"]
+    )
+    google_url = google_hotels_search_url(
+        query_destination, q.get("check_in"), q.get("check_out"), q["travelers"]
+    )
+    booking_url = (
+        "https://www.booking.com/searchresults.html?"
+        + urlencode(
             {
-                "id": f"hotel-{index}",
-                "name": title,
-                # Do not scrape "From US$39" / average rates from listicles.
-                "pricePerNight": None,
-                "currency": None,
-                "stars": None,
-                "bookingUrl": booking_url,
-                "sourceUrl": hit.get("url") or google_url,
-                "summary": (
-                    (hit.get("snippet") or "Live listing found.")
-                    + " Open Booking.com / Google Hotels for dated nightly rates "
-                    "(search snippets are not trusted as prices)."
-                ),
-                "searchedAt": retrieved_at,
+                "ss": q["destination"],
+                "group_adults": q["travelers"],
+                "no_rooms": q["rooms"],
+                **({"checkin": q["check_in"]} if q.get("check_in") else {}),
+                **({"checkout": q["check_out"]} if q.get("check_out") else {}),
             }
         )
-        if len(hotels) >= 3:
-            break
-
-    hotels.append(
-        {
-            "id": "hotel-booking-search",
-            "name": f"Booking.com · {destination}" + (f" · {area}" if area else ""),
-            "area": area,
-            "pricePerNight": None,
-            "currency": None,
-            "stars": None,
-            "bookingUrl": booking_url,
-            "sourceUrl": booking_url,
-            "summary": (
-                f"Dated live hotel search for {travelers} guest(s)"
-                + (f", {check_in} → {check_out}" if check_in and check_out else "")
-                + ". Open for current availability and nightly rates. No price was estimated."
-            ),
-            "searchedAt": retrieved_at,
-        }
     )
-    hotels.append(
-        {
-            "id": "hotel-google-search",
-            "name": f"Google Hotels · {destination}" + (f" · {area}" if area else ""),
-            "area": area,
-            "pricePerNight": None,
-            "currency": None,
-            "stars": None,
-            "bookingUrl": google_url,
-            "sourceUrl": google_url,
-            "summary": (
-                "Compare live hotel rates on Google Hotels for these dates. "
-                "No price was estimated from memory."
-            ),
-            "searchedAt": retrieved_at,
-        }
+    return google_url, booking_url
+
+
+def _try_playwright_hotel_quote(brief: dict) -> dict | None:
+    q = _brief_query(brief)
+    if not q["destination"]:
+        return None
+    try:
+        from smartflight.services.browser_quote import (
+            fetch_hotels_sync,
+            persist_hotel_quotes_from_result,
+        )
+    except Exception:
+        logger.info("Browser quote import failed", exc_info=True)
+        return None
+
+    query_destination = (
+        f"{q['destination']} {q['area']}".strip() if q.get("area") else q["destination"]
     )
-    return hotels
+    try:
+        result = fetch_hotels_sync(
+            destination=query_destination,
+            check_in=q.get("check_in"),
+            check_out=q.get("check_out"),
+            adults=q["travelers"],
+            rooms=q["rooms"],
+            limit=8,
+        )
+    except Exception:
+        logger.info("Playwright hotel fetch failed", exc_info=True)
+        return None
+
+    if not result.get("ok"):
+        failure = result.get("failure")
+        logger.info(
+            "Playwright hotel quote unsuccessful: failure=%s message=%s",
+            failure,
+            result.get("message"),
+        )
+        # access_blocked / circuit_open / timeout → degrade; never invent "no hotels".
+        return None
+
+    picked = None
+    min_stars = q.get("min_stars")
+    for row in result.get("quotes") or []:
+        if row.get("price") is None or not row.get("currency") or not row.get("name"):
+            continue
+        if min_stars is not None and row.get("stars") is not None:
+            try:
+                if float(row["stars"]) + 0.01 < float(min_stars):
+                    continue
+            except (TypeError, ValueError):
+                pass
+        picked = row
+        break
+    if not picked:
+        return None
+
+    persist_hotel_quotes_from_result(result)
+    google_url, booking_url = _booking_links(q)
+    price = float(picked["price"])
+    currency = str(picked["currency"]).upper()
+    nights = q["nights"]
+    rooms = q["rooms"]
+    unit = picked.get("price_unit")
+    chinese = q["chinese"]
+    unit_note = ""
+    if unit == "per_night":
+        stay_low = round(price * nights * rooms, 2)
+        stay_high = stay_low
+        if chinese:
+            summary = f"本轮 Playwright 核实报价：{picked['name']}，每晚 {currency} {price:g}。"
+        else:
+            summary = (
+                f"Playwright live quote: {picked['name']} at {currency} {price:g}/night."
+            )
+    elif unit == "stay_total":
+        stay_low = price
+        stay_high = price
+        if chinese:
+            summary = f"本轮 Playwright 核实报价：{picked['name']}，住宿总价 {currency} {price:g}。"
+        else:
+            summary = (
+                f"Playwright live quote: {picked['name']} stay total {currency} {price:g}."
+            )
+    else:
+        stay_low = None
+        stay_high = None
+        unit_note = "计价单位未在卡片中明示；所示金额为页面列出价格。"
+        if chinese:
+            summary = (
+                f"本轮 Playwright 核实报价：{picked['name']}，页面标价 {currency} {price:g}。"
+                f"{unit_note}"
+            )
+        else:
+            summary = (
+                f"Playwright live quote: {picked['name']} listed {currency} {price:g}. "
+                "Price unit not explicit on card."
+            )
+
+    evidence = {
+        "source": "playwright_google_hotels",
+        "search_url": result.get("url"),
+        "consent": result.get("consent"),
+        "snippet": (picked.get("evidence") or {}).get("snippet"),
+        "price_text": (picked.get("evidence") or {}).get("price_text"),
+        "elapsed_s": result.get("elapsed_s"),
+    }
+    return {
+        "id": "hotel-live-playwright",
+        "name": picked["name"],
+        "area": q.get("area"),
+        "pricePerNight": price if unit in {None, "per_night", "listed_card_rate"} else None,
+        "listedPrice": price,
+        "priceUnit": unit,
+        "priceLow": price,
+        "priceHigh": price,
+        "stayTotalLow": stay_low,
+        "stayTotalHigh": stay_high,
+        "taxIncluded": picked.get("tax_included"),
+        "nights": nights,
+        "rooms": rooms,
+        "currency": currency,
+        "stars": picked.get("stars"),
+        "starsSource": "live_listing" if picked.get("stars") is not None else None,
+        "guestRating": picked.get("guest_rating"),
+        "offerPlatform": picked.get("offer_platform"),
+        "bookingUrl": picked.get("detail_url") or google_url,
+        "googleHotelsUrl": google_url,
+        "bookingComUrl": booking_url,
+        "sourceUrl": result.get("url") or google_url,
+        "quoteStatus": "live_quote",
+        "priceSource": "live_quote",
+        "dataMode": "live_hotel_quote",
+        "summary": summary,
+        "checkIn": q.get("check_in"),
+        "checkOut": q.get("check_out"),
+        "travelers": q["travelers"],
+        "searchedAt": datetime.now(timezone.utc).isoformat(),
+        "sampleCount": 1,
+        "evidence": evidence,
+    }
 
 
-def _looks_like_hotel(hit: dict, destination: str) -> bool:
-    title = str(hit.get("title") or "")
-    snippet = str(hit.get("snippet") or "")
-    url = str(hit.get("url") or "")
-    blob = f"{title} {snippet} {url}"
-    if JUNK_HIT_RE.search(blob):
-        return False
-    if PROPERTY_URL_RE.search(url):
-        return True
-    if re.search(r"booking\.com/(?:searchresults|city|region)/", url, re.I):
-        return False
-    if not HOTEL_HINT_RE.search(title):
-        return False
-    dest = (destination or "").lower()
-    if dest and dest not in title.lower() and dest not in snippet.lower():
-        return False
-    if re.search(
-        r"\b(visit|guide|things to do|attractions|official website|旅游官方|"
-        r"best hotels|top hotels|average|deals from)\b",
-        title,
-        re.I,
-    ):
-        return False
-    return True
+def _try_live_hotel_quote(brief: dict) -> dict | None:
+    """Cold-start: attempt one verified Google Hotels HTML parse; persist if valid."""
+    q = _brief_query(brief)
+    if not q["destination"]:
+        return None
 
+    try:
+        from smartflight.services.hotel_google import fetch_google_hotels, google_hotels_search_url
+    except Exception:
+        return None
 
-def _clean_title(title: str) -> str:
-    return re.sub(r"\s+[-|–].*$", "", title).strip() or title
-
-
-def _booking_url(destination: str, check_in: str | None, check_out: str | None, adults: int) -> str:
-    params = {"ss": destination, "group_adults": adults, "no_rooms": 1}
-    if check_in:
-        params["checkin"] = check_in
-    if check_out:
-        params["checkout"] = check_out
-    return f"https://www.booking.com/searchresults.html?{urlencode(params)}"
-
-
-def _google_hotels_url(destination: str, check_in: str | None, check_out: str | None, adults: int) -> str:
-    dates = ""
-    if check_in and check_out:
-        dates = f"&dates={check_in},{check_out}"
-    return (
-        f"https://www.google.com/travel/hotels/{quote(destination)}"
-        f"?q={quote('hotels in ' + destination)}{dates}&adults={adults}"
+    query_destination = (
+        f"{q['destination']} {q['area']}".strip() if q.get("area") else q["destination"]
     )
+    try:
+        bundle = fetch_google_hotels(
+            query_destination,
+            check_in=q.get("check_in"),
+            check_out=q.get("check_out"),
+            adults=q["travelers"],
+            limit=8,
+            reference_only=True,
+        )
+    except Exception:
+        logger.info("Hotel live fetch failed", exc_info=True)
+        return None
+
+    hotels = bundle.get("hotels") or []
+    picked = None
+    min_stars = q.get("min_stars")
+    for row in hotels:
+        name = str(row.get("name") or "").strip()
+        price = row.get("pricePerNight")
+        currency = row.get("currency")
+        if not name or price is None:
+            continue
+        try:
+            price_f = float(price)
+        except (TypeError, ValueError):
+            continue
+        if price_f <= 0 or not currency:
+            continue
+        if min_stars is not None and row.get("stars") is not None:
+            try:
+                if float(row["stars"]) + 0.01 < float(min_stars):
+                    continue
+            except (TypeError, ValueError):
+                pass
+        picked = row
+        break
+
+    if not picked:
+        return None
+
+    evidence = {
+        "source": "google_hotels_html",
+        "search_url": bundle.get("search_url"),
+        "retrieved_at": bundle.get("retrieved_at"),
+        "raw": {
+            "name": picked.get("name"),
+            "pricePerNight": picked.get("pricePerNight"),
+            "currency": picked.get("currency"),
+            "stars": picked.get("stars"),
+            "detailUrl": picked.get("detailUrl"),
+        },
+    }
+    save_hotel_quote(
+        source="google_hotels_html",
+        query={
+            "destination": q["destination"],
+            "check_in": q.get("check_in"),
+            "check_out": q.get("check_out"),
+            "travelers": q["travelers"],
+            "min_stars": min_stars,
+            "area": q.get("area"),
+        },
+        destination=q["destination"],
+        hotel_name=str(picked["name"]),
+        price_per_night=float(picked["pricePerNight"]),
+        currency=str(picked["currency"]).upper(),
+        price_basis="per_room_night",
+        evidence=evidence,
+        check_in=q.get("check_in"),
+        check_out=q.get("check_out"),
+        stars=float(picked["stars"]) if picked.get("stars") is not None else None,
+        entity_id=str(picked.get("detailUrl") or picked.get("name")),
+    )
+
+    google_url, booking_url = _booking_links(q)
+    nights = q["nights"]
+    price = float(picked["pricePerNight"])
+    currency = str(picked["currency"]).upper()
+    chinese = q["chinese"]
+    summary = (
+        f"本轮核实报价：{picked['name']}，每晚 {currency} {price:g}。"
+        if chinese
+        else f"Live verified quote: {picked['name']} at {currency} {price:g}/night."
+    )
+    return {
+        "id": "hotel-live",
+        "name": picked["name"],
+        "area": q.get("area"),
+        "pricePerNight": price,
+        "priceLow": price,
+        "priceHigh": price,
+        "stayTotalLow": round(price * nights * q["rooms"], 2),
+        "stayTotalHigh": round(price * nights * q["rooms"], 2),
+        "nights": nights,
+        "rooms": q["rooms"],
+        "currency": currency,
+        "stars": picked.get("stars"),
+        "starsSource": "live_listing" if picked.get("stars") is not None else None,
+        "guestRating": picked.get("guestRating"),
+        "bookingUrl": picked.get("detailUrl") or google_url,
+        "googleHotelsUrl": google_url,
+        "bookingComUrl": booking_url,
+        "sourceUrl": bundle.get("search_url") or google_url,
+        "quoteStatus": "live_quote",
+        "priceSource": "live_quote",
+        "dataMode": "live_hotel_quote",
+        "summary": summary,
+        "checkIn": q.get("check_in"),
+        "checkOut": q.get("check_out"),
+        "travelers": q["travelers"],
+        "searchedAt": datetime.now(timezone.utc).isoformat(),
+        "sampleCount": 1,
+        "evidence": evidence,
+    }
+
+
+# Back-compat shim for older tests.
+def search_web(*args, **kwargs):  # pragma: no cover
+    from smartflight.services.live_search import search_web as _search_web
+
+    return _search_web(*args, **kwargs)

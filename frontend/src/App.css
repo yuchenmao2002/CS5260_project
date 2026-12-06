@@ -6,6 +6,169 @@
   flex-direction: column;
 }
 
+.app-with-users {
+  max-width: 1080px;
+}
+
+.app-body {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  gap: 0;
+  flex: 1;
+  min-height: 0;
+}
+
+.user-panel {
+  border-right: 1px solid #e2e8f0;
+  background: #f8fafc;
+  padding: 1rem 0.85rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.user-panel-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.user-panel-header h2 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.user-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.user-item,
+.user-secondary-btn,
+.user-link-btn,
+.user-danger-btn,
+.user-edit-actions button {
+  font: inherit;
+  cursor: pointer;
+}
+
+.user-item {
+  width: 100%;
+  text-align: left;
+  border: 1px solid #dbe3ee;
+  background: white;
+  border-radius: 0.5rem;
+  padding: 0.45rem 0.6rem;
+}
+
+.user-item.active {
+  background: #0f172a;
+  color: white;
+  border-color: #0f172a;
+}
+
+.user-secondary-btn,
+.user-edit-actions button {
+  border: 1px solid #cbd5e1;
+  background: white;
+  border-radius: 0.45rem;
+  padding: 0.4rem 0.6rem;
+}
+
+.user-link-btn {
+  border: none;
+  background: transparent;
+  color: #334155;
+  padding: 0.2rem 0.35rem;
+}
+
+.user-danger-btn {
+  border: 1px solid #fecaca;
+  background: #fff1f2;
+  color: #be123c;
+  border-radius: 0.45rem;
+  padding: 0.4rem 0.6rem;
+}
+
+.user-create-box,
+.user-pref-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.user-create-box input,
+.user-modal-card input,
+.user-modal-card select {
+  width: 100%;
+  padding: 0.4rem 0.5rem;
+  border: 1px solid #cbd5e1;
+  border-radius: 0.4rem;
+}
+
+.user-attach {
+  display: flex;
+  gap: 0.4rem;
+  align-items: flex-start;
+  font-size: 0.8125rem;
+  color: #475569;
+}
+
+.user-error {
+  color: #be123c;
+  font-size: 0.8125rem;
+  margin: 0;
+}
+
+.user-edit-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.user-modal {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 40;
+  padding: 1rem;
+}
+
+.user-modal-card {
+  width: min(420px, 100%);
+  background: white;
+  border-radius: 0.75rem;
+  padding: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.user-modal-card label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  font-size: 0.875rem;
+}
+
+@media (max-width: 860px) {
+  .app-body {
+    grid-template-columns: 1fr;
+  }
+
+  .user-panel {
+    border-right: none;
+    border-bottom: 1px solid #e2e8f0;
+  }
+}
+
 .header {
   padding: 1.5rem;
   background: #0f172a;
@@ -293,6 +456,106 @@
   padding: 1rem 1.25rem;
 }
 
+.flight-card-search-entry {
+  background: linear-gradient(180deg, #f8fafc 0%, #ffffff 55%);
+}
+
+.flight-search-entry-body {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1.25rem;
+  padding: 1.1rem 1.25rem;
+}
+
+.flight-search-entry-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  min-width: 0;
+}
+
+.flight-search-entry-badge {
+  align-self: flex-start;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: #334155;
+  background: #e2e8f0;
+  border-radius: 999px;
+  padding: 0.2rem 0.55rem;
+}
+
+.flight-search-entry-route {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  font-size: 1.35rem;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.flight-search-entry-route .flight-airport-code {
+  font-size: 1.65rem;
+}
+
+.flight-search-entry-arrow {
+  color: #64748b;
+  font-weight: 600;
+}
+
+.flight-search-entry-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55rem 0.9rem;
+  margin: 0;
+  color: #475569;
+  font-size: 0.9rem;
+}
+
+.flight-search-entry-price {
+  color: #0f172a;
+  font-weight: 700;
+}
+
+.flight-search-entry-note {
+  margin: 0;
+  color: #64748b;
+  font-size: 0.82rem;
+  line-height: 1.4;
+  max-width: 36rem;
+}
+
+.flight-search-entry-cta {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.flight-search-entry-missing {
+  color: #94a3b8;
+  font-size: 0.85rem;
+}
+
+.flight-live-disclaimer {
+  margin: 0.75rem 0 0;
+  padding: 0 0.15rem;
+  color: #64748b;
+  font-size: 0.88rem;
+  line-height: 1.45;
+}
+
+.flight-live-disclaimer a {
+  color: #1d3f7a;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.flight-live-disclaimer a:hover {
+  color: #234a8d;
+}
+
+
 .flight-card-header {
   display: flex;
   align-items: center;
@@ -565,6 +828,15 @@
     justify-content: space-between;
     min-width: 0;
   }
+
+  .flight-search-entry-body {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .flight-search-entry-cta {
+    width: 100%;
+  }
 }
 
 @media (max-width: 700px) {
@@ -719,7 +991,8 @@
 }
 
 .itinerary-days,
-.hotel-list {
+.hotel-list,
+.attraction-list {
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
@@ -727,7 +1000,8 @@
 }
 
 .itinerary-day,
-.hotel-card {
+.hotel-card,
+.attraction-card {
   border-top: 1px solid #e2e8f0;
   padding-top: 0.75rem;
 }
@@ -760,6 +1034,18 @@
   color: #0f172a;
 }
 
+.hotel-meta {
+  color: #475569;
+  font-size: 0.875rem;
+}
+
+.hotel-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  flex-shrink: 0;
+}
+
 .hotel-book {
   flex-shrink: 0;
   padding: 0.55rem 0.8rem;
@@ -769,6 +1055,45 @@
   text-decoration: none;
   font-size: 0.875rem;
   font-weight: 600;
+  text-align: center;
+}
+
+.hotel-book-secondary {
+  background: #334155;
+
+}
+
+.attraction-card {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  align-items: flex-start;
+}
+
+.attraction-map {
+  margin-top: 0.75rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.attraction-map iframe {
+  width: 100%;
+  min-height: 220px;
+  border: 1px solid #e2e8f0;
+  border-radius: 0.5rem;
+}
+
+.badge-5a {
+  display: inline-block;
+  margin-left: 0.45rem;
+  padding: 0.1rem 0.4rem;
+  border-radius: 0.3rem;
+  background: #0f172a;
+  color: white;
+  font-size: 0.7rem;
+  font-weight: 700;
+  vertical-align: middle;
 }
 
 .trip-sources {
@@ -785,6 +1110,7 @@
 
 @media (max-width: 700px) {
   .hotel-card,
+  .attraction-card,
   .trip-card-header,
   .itinerary-day h4 {
     flex-direction: column;

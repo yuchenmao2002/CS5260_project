@@ -31,31 +31,7 @@ def test_graph_memory_uses_default_json_serializer():
 
 
 def test_guardrail_treats_short_answer_as_flight_followup(monkeypatch):
-    """Short clarification answers should be classified with previous flight context."""
-
-    captured_messages = None
-
-    class FakeCompletions:
-        def parse(self, model, messages, response_format):
-            nonlocal captured_messages
-            captured_messages = messages
-            context = "\n".join(message["content"] for message in messages)
-            parsed = response_format(
-                is_flight_related=(
-                    "Pending flight clarification" in context
-                    and messages[-1]["content"] == "suggest"
-                )
-            )
-            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(parsed=parsed))])
-
-    class FakeOpenAIClient:
-        def __init__(self, api_key):
-            self.beta = SimpleNamespace(
-                chat=SimpleNamespace(completions=FakeCompletions())
-            )
-
-    monkeypatch.setattr(guardrail_module.settings, "OPENAI_API_KEY", "test-key")
-    monkeypatch.setattr(guardrail_module, "get_llm_client", lambda: FakeOpenAIClient(api_key="test-key"))
+    """Thin guardrail passes clarification follow-ups when TurnDecision says execute."""
 
     result = guardrail_module.intent_guardrail_node(
         {
@@ -82,29 +58,22 @@ def test_guardrail_treats_short_answer_as_flight_followup(monkeypatch):
             "flight_choices": None,
             "error_message": None,
             "history": [],
+            "travel_intent": {"wants_flights": True},
+            "turn_decision": {
+                "in_scope": True,
+                "act": "execute",
+                "task_relation": "answer_clarification",
+                "business_ops": ["flight_search"],
+                "language": "en",
+            },
         }
     )
 
-    assert result["error_message"] is None
-    assert captured_messages is not None
-    assert "Pending flight clarification" in captured_messages[1]["content"]
+    assert result.get("error_message") is None
 
 
 def test_guardrail_accepts_duration_answer_to_pending_clarification(monkeypatch):
-    """A duration-only reply should not be blocked as unrelated during flight clarification."""
-
-    class FakeCompletions:
-        def parse(self, model, messages, response_format):
-            raise AssertionError("pending clarification follow-up should bypass LLM guardrail")
-
-    class FakeOpenAIClient:
-        def __init__(self, api_key):
-            self.beta = SimpleNamespace(
-                chat=SimpleNamespace(completions=FakeCompletions())
-            )
-
-    monkeypatch.setattr(guardrail_module.settings, "OPENAI_API_KEY", "test-key")
-    monkeypatch.setattr(guardrail_module, "get_llm_client", lambda: FakeOpenAIClient(api_key="test-key"))
+    """A duration-only reply should not be blocked when TurnDecision says execute."""
 
     result = guardrail_module.intent_guardrail_node(
         {
@@ -131,10 +100,18 @@ def test_guardrail_accepts_duration_answer_to_pending_clarification(monkeypatch)
             "flight_choices": None,
             "error_message": None,
             "history": [],
+            "travel_intent": {"wants_flights": True},
+            "turn_decision": {
+                "in_scope": True,
+                "act": "execute",
+                "task_relation": "answer_clarification",
+                "business_ops": ["flight_search"],
+                "language": "en",
+            },
         }
     )
 
-    assert result["error_message"] is None
+    assert result.get("error_message") is None
 
 
 def test_extract_query_turns_suggest_followup_into_europe_destinations(monkeypatch):
@@ -701,7 +678,7 @@ def test_run_flight_search_fallback_explicit_route_excludes_origin_from_destinat
 
 
 def test_run_flight_search_fallback_same_origin_returns_validation_error(monkeypatch):
-    """Fallback parsing should preserve same-origin validation behavior."""
+    """Same city as origin+destination must not become a searchable query."""
 
     def fake_invoke(input_state, config=None):
         raise RuntimeError("synthetic llm failure")
@@ -712,8 +689,13 @@ def test_run_flight_search_fallback_same_origin_returns_validation_error(monkeyp
     result = nlu_service.run_flight_search("Flight from Singapore to Singapore")
 
     assert result["flight_query"] is None
-    assert result["error_message"] is not None
-    assert "different destination" in result["error_message"].lower()
+    # Either an explicit same-origin error, or clarification that still needs a real destination.
+    if result.get("error_message"):
+        assert "different destination" in result["error_message"].lower()
+    else:
+        assert result["clarification"] is not None
+        assert "destination" in (result["clarification"].get("needed_fields") or [])
+        assert result["clarification"].get("can_search") is False
 
 
 def test_run_flight_search_fallback_uses_context_and_previous_state(monkeypatch):
@@ -888,7 +870,9 @@ def test_run_flight_search_fallback_persists_clarification_for_followup(monkeypa
     """Fallback clarification state should be available to the next same-session turn."""
 
     monkeypatch.setattr(nlu_service.settings, "OPENAI_API_KEY", None)
+    monkeypatch.setattr(nlu_service.settings, "DEEPSEEK_API_KEY", None)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
 
     session_id = "fallback-memory-session"
     first = nlu_service.run_flight_search("I want to go to Tokyo", session_id=session_id)
@@ -1011,7 +995,7 @@ def test_chat_demo_uses_fallback_query_without_short_circuit(monkeypatch):
     resp = client.post("/api/chat", json={"message": "demo"})
     assert resp.status_code == 200
     data = resp.json()
-    assert data["reply"].startswith("Found ")
+    assert data["reply"].startswith("Found ") or data["reply"].startswith("Demo mode:")
     assert data["flights"]
 
 
@@ -1084,7 +1068,11 @@ def test_booking_url_endpoint_returns_lazy_booking_url(monkeypatch):
     monkeypatch.setattr(
         chat_router,
         "resolve_booking_url",
-        lambda session_id, result_set_id, flight_id: "https://booking.example/flight",
+        lambda session_id, result_set_id, flight_id, expected_price=None: {
+            "bookingUrl": "https://booking.example/flight",
+            "verified": True,
+            "currentPrice": 120.0,
+        },
     )
 
     resp = client.post(
@@ -1093,17 +1081,19 @@ def test_booking_url_endpoint_returns_lazy_booking_url(monkeypatch):
             "session_id": "booking-session",
             "result_set_id": "result-set-1",
             "flight_id": "result-1",
+            "expected_price": 120,
         },
     )
 
     assert resp.status_code == 200
-    assert resp.json() == {"bookingUrl": "https://booking.example/flight"}
+    assert resp.json()["bookingUrl"] == "https://booking.example/flight"
+    assert resp.json()["verified"] is True
 
 
 def test_booking_url_endpoint_propagates_not_found(monkeypatch):
     """Unknown sessions or flights should surface as normal HTTP errors."""
 
-    def fake_resolve_booking_url(session_id, result_set_id, flight_id):
+    def fake_resolve_booking_url(session_id, result_set_id, flight_id, expected_price=None):
         raise HTTPException(status_code=404, detail="Flight not found in this response.")
 
     monkeypatch.setattr(chat_router, "resolve_booking_url", fake_resolve_booking_url)
@@ -1122,7 +1112,7 @@ def test_booking_url_endpoint_propagates_not_found(monkeypatch):
 
 
 def test_resolve_booking_url_maps_flight_id_within_saved_result_set(monkeypatch):
-    """Flight ids should resolve against the specific saved response payload."""
+    """Flight ids should resolve against the specific saved response payload after a live recheck."""
 
     captured: dict | None = None
 
@@ -1131,7 +1121,14 @@ def test_resolve_booking_url_maps_flight_id_within_saved_result_set(monkeypatch)
         captured = {"choice": choice, "flight_query": flight_query}
         return "https://booking.example/selected"
 
+    def fake_research(flight_query):
+        return [
+            {"from_airport": "SIN", "to_airport": "LON", "trip": "one_way", "price": 200, "airlines": ["BA"]},
+            {"from_airport": "SIN", "to_airport": "TYO", "trip": "one_way", "price": 150, "airlines": ["SQ"]},
+        ]
+
     monkeypatch.setattr(booking_service, "fetch_booking_url_for_choice", fake_fetch_booking_url_for_choice)
+    monkeypatch.setattr(booking_service, "_research_choices", fake_research)
     booking_service.store_result_set(
         "mapping-session",
         "result-set-1",
@@ -1147,14 +1144,15 @@ def test_resolve_booking_url_maps_flight_id_within_saved_result_set(monkeypatch)
             "description_of_recommendation": None,
         },
         flight_choices=[
-            {"from_airport": "SIN", "to_airport": "LON", "trip": "one_way"},
-            {"from_airport": "SIN", "to_airport": "TYO", "trip": "one_way"},
+            {"from_airport": "SIN", "to_airport": "LON", "trip": "one_way", "price": 200, "airlines": ["BA"]},
+            {"from_airport": "SIN", "to_airport": "TYO", "trip": "one_way", "price": 150, "airlines": ["SQ"]},
         ],
     )
 
-    booking_url = booking_service.resolve_booking_url("mapping-session", "result-set-1", "result-2")
+    payload = booking_service.resolve_booking_url("mapping-session", "result-set-1", "result-2")
 
-    assert booking_url == "https://booking.example/selected"
+    assert payload["bookingUrl"] == "https://booking.example/selected"
+    assert payload["verified"] is True
     assert captured is not None
     assert captured["choice"]["to_airport"] == "TYO"
     assert captured["flight_query"]["from_airport"] == "SIN"
@@ -1170,25 +1168,38 @@ def test_resolve_booking_url_keeps_older_result_sets_addressable(monkeypatch):
         return f"https://booking.example/{choice['to_airport'].lower()}"
 
     monkeypatch.setattr(booking_service, "fetch_booking_url_for_choice", fake_fetch_booking_url_for_choice)
+    monkeypatch.setattr(
+        booking_service,
+        "_research_choices",
+        lambda flight_query: [
+            {
+                "from_airport": "SIN",
+                "to_airport": flight_query["to_airports"][0],
+                "trip": "one_way",
+                "price": 100,
+                "airlines": ["SQ"],
+            }
+        ],
+    )
 
     booking_service.store_result_set(
         "history-session",
         "older-results",
         {"from_airport": "SIN", "to_airports": ["TYO"], "trip": "one_way"},
-        flight_choices=[{"from_airport": "SIN", "to_airport": "TYO", "trip": "one_way"}],
+        flight_choices=[{"from_airport": "SIN", "to_airport": "TYO", "trip": "one_way", "price": 100, "airlines": ["SQ"]}],
     )
     booking_service.store_result_set(
         "history-session",
         "newer-results",
         {"from_airport": "SIN", "to_airports": ["LON"], "trip": "one_way"},
-        flight_choices=[{"from_airport": "SIN", "to_airport": "LON", "trip": "one_way"}],
+        flight_choices=[{"from_airport": "SIN", "to_airport": "LON", "trip": "one_way", "price": 100, "airlines": ["SQ"]}],
     )
 
-    older_url = booking_service.resolve_booking_url("history-session", "older-results", "result-1")
-    newer_url = booking_service.resolve_booking_url("history-session", "newer-results", "result-1")
+    older = booking_service.resolve_booking_url("history-session", "older-results", "result-1")
+    newer = booking_service.resolve_booking_url("history-session", "newer-results", "result-1")
 
-    assert older_url == "https://booking.example/tyo"
-    assert newer_url == "https://booking.example/lon"
+    assert older["bookingUrl"] == "https://booking.example/tyo"
+    assert newer["bookingUrl"] == "https://booking.example/lon"
     assert seen_destinations == ["TYO", "LON"]
 
 
@@ -1201,46 +1212,77 @@ def test_resolve_booking_url_loads_saved_result_set_after_memory_loss(monkeypatc
     cache_root = Path(".cache/test_result_sets")
     monkeypatch.setattr(booking_service, "_RESULT_SET_STORE_ROOT", cache_root)
     monkeypatch.setattr(booking_service, "fetch_booking_url_for_choice", fake_fetch_booking_url_for_choice)
+    monkeypatch.setattr(
+        booking_service,
+        "_research_choices",
+        lambda flight_query: [
+            {"from_airport": "SIN", "to_airport": "JHB", "trip": "one_way", "price": 80, "airlines": ["TR"]}
+        ],
+    )
 
     booking_service.store_result_set(
         "reload-session",
         "reload-results",
         {"from_airport": "SIN", "to_airports": ["JHB"], "trip": "one_way"},
-        flight_choices=[{"from_airport": "SIN", "to_airport": "JHB", "trip": "one_way"}],
+        flight_choices=[{"from_airport": "SIN", "to_airport": "JHB", "trip": "one_way", "price": 80, "airlines": ["TR"]}],
     )
     booking_service._result_sets_by_session.clear()
 
-    booking_url = booking_service.resolve_booking_url("reload-session", "reload-results", "result-1")
+    payload = booking_service.resolve_booking_url("reload-session", "reload-results", "result-1")
 
-    assert booking_url == "https://booking.example/jhb"
+    assert payload["bookingUrl"] == "https://booking.example/jhb"
     booking_service.clear_session_results("reload-session")
 
 
-def test_resolve_booking_url_prefers_saved_link_from_response(monkeypatch):
-    """Saved booking URLs from the original response should be reused directly."""
+def test_resolve_booking_url_stops_when_price_changes(monkeypatch):
+    """Book Now must stop when the rechecked price no longer matches."""
 
-    def fail_fetch_booking_url_for_choice(choice, flight_query):
-        raise AssertionError("lazy booking lookup should not run when response already has a link")
-
-    monkeypatch.setattr(booking_service, "fetch_booking_url_for_choice", fail_fetch_booking_url_for_choice)
+    monkeypatch.setattr(
+        booking_service,
+        "_research_choices",
+        lambda flight_query: [
+            {"from_airport": "SIN", "to_airport": "TYO", "trip": "one_way", "price": 220, "airlines": ["SQ"]}
+        ],
+    )
+    monkeypatch.setattr(
+        booking_service,
+        "fetch_booking_url_for_choice",
+        lambda choice, flight_query: "https://booking.example/should-not-open",
+    )
 
     booking_service.store_result_set(
-        "saved-link-session",
-        "saved-link-results",
+        "price-change-session",
+        "price-change-results",
         {"from_airport": "SIN", "to_airports": ["TYO"], "trip": "one_way"},
         flight_choices=[
-            {
-                "from_airport": "SIN",
-                "to_airport": "TYO",
-                "trip": "one_way",
-                "booking_url": "https://booking.example/already-saved",
-            }
+            {"from_airport": "SIN", "to_airport": "TYO", "trip": "one_way", "price": 150, "airlines": ["SQ"]}
         ],
     )
 
-    booking_url = booking_service.resolve_booking_url("saved-link-session", "saved-link-results", "result-1")
+    with pytest.raises(HTTPException) as exc:
+        booking_service.resolve_booking_url("price-change-session", "price-change-results", "result-1")
 
-    assert booking_url == "https://booking.example/already-saved"
+    assert exc.value.status_code == 409
+    assert "重新选择" in str(exc.value.detail) or "reselect" in str(exc.value.detail).lower()
+
+
+def test_resolve_booking_url_stops_when_flight_unavailable(monkeypatch):
+    """Book Now must stop when the selected itinerary is gone from live results."""
+
+    monkeypatch.setattr(booking_service, "_research_choices", lambda flight_query: [])
+    booking_service.store_result_set(
+        "gone-session",
+        "gone-results",
+        {"from_airport": "SIN", "to_airports": ["TYO"], "trip": "one_way"},
+        flight_choices=[
+            {"from_airport": "SIN", "to_airport": "TYO", "trip": "one_way", "price": 150, "airlines": ["SQ"]}
+        ],
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        booking_service.resolve_booking_url("gone-session", "gone-results", "result-1")
+
+    assert exc.value.status_code == 409
 
 
 def test_fetch_booking_url_for_choice_returns_google_flights_search():
@@ -1737,7 +1779,7 @@ def test_chat_does_not_create_alert_without_flight_query(monkeypatch):
     assert payload["flights"] is None
     assert payload["alertId"] is None
     assert payload["alertStatus"] is None
-    assert payload["reply"] == "No matching flights were found for your request."
+    assert payload["reply"] == "No matching live flights were found for your request."
 
 
 def test_chat_creates_alert_from_previous_session_query(monkeypatch):

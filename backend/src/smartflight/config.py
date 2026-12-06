@@ -35,9 +35,10 @@ class Settings:
 
         self.API_PREFIX: str = "/api"
         self.CORS_ORIGINS: list[str] = ["http://localhost:5173", "http://127.0.0.1:5173"]
-        # DeepSeek is the default LLM provider (OpenAI-compatible HTTP API).
+        # DeepSeek is the only configured LLM provider (OpenAI-compatible HTTP SDK).
         self.DEEPSEEK_API_KEY: str | None = os.getenv("DEEPSEEK_API_KEY")
-        self.OPENAI_API_KEY: str | None = os.getenv("OPENAI_API_KEY")  # optional fallback
+        # Legacy attribute kept so tests can monkeypatch; runtime LLM uses DEEPSEEK only.
+        self.OPENAI_API_KEY: str | None = None
         self.LLM_BASE_URL: str = os.getenv("LLM_BASE_URL", "https://api.deepseek.com")
         self.LLM_MODEL: str = os.getenv("LLM_MODEL", "deepseek-chat")
         self.LLM_FAST_MODEL: str = os.getenv("LLM_FAST_MODEL", "deepseek-chat")
@@ -80,6 +81,47 @@ class Settings:
             "FLIGHTS_SEARCH_DEADLINE_S",
             90.0,
         )
+        # Live Google Flights API only when departure is within this many days
+        # (inclusive). Beyond the horizon, return a dated Google Flights search entry.
+        self.FLIGHT_LIVE_SEARCH_HORIZON_DAYS: int = int(
+            os.getenv("FLIGHT_LIVE_SEARCH_HORIZON_DAYS", "30")
+        )
+        # Verified quote SQLite path (override in tests to avoid polluting production DB).
+        quote_db = os.getenv("QUOTE_DB_PATH")
+        self.QUOTE_DB_PATH: str | None = quote_db if quote_db else None
+
+        # Browser Quote Service (Playwright) — opt-in wiring after validation.
+        self.BROWSER_QUOTE_ENABLED: bool = _bool_env("BROWSER_QUOTE_ENABLED", True)
+        self.BROWSER_QUOTE_HOTELS_ENABLED: bool = _bool_env(
+            "BROWSER_QUOTE_HOTELS_ENABLED", True
+        )
+        # Flights: keep existing API as primary; Playwright optional shadow compare.
+        # Default off to avoid extra latency / rate-limit pressure; enable for audits.
+        self.BROWSER_QUOTE_FLIGHTS_COMPARE: bool = _bool_env(
+            "BROWSER_QUOTE_FLIGHTS_COMPARE", False
+        )
+        self.BROWSER_QUOTE_HEADLESS: bool = _bool_env("BROWSER_QUOTE_HEADLESS", True)
+        self.BROWSER_QUOTE_MAX_CONCURRENCY: int = int(
+            os.getenv("BROWSER_QUOTE_MAX_CONCURRENCY", "1")
+        )
+        self.BROWSER_QUOTE_TIMEOUT_MS: int = int(
+            os.getenv("BROWSER_QUOTE_TIMEOUT_MS", "45000")
+        )
+        self.BROWSER_QUOTE_MAX_RETRIES: int = int(
+            os.getenv("BROWSER_QUOTE_MAX_RETRIES", "1")
+        )
+        storage = os.getenv("BROWSER_QUOTE_STORAGE_STATE")
+        self.BROWSER_QUOTE_STORAGE_STATE: str | None = storage if storage else None
+        self.BROWSER_QUOTE_BREAKER_FAILURES: int = int(
+            os.getenv("BROWSER_QUOTE_BREAKER_FAILURES", "2")
+        )
+        self.BROWSER_QUOTE_BREAKER_COOLDOWN_S: float = _float_env(
+            "BROWSER_QUOTE_BREAKER_COOLDOWN_S", 180.0
+        )
+        self.BROWSER_QUOTE_CACHE_TTL_S: float = _float_env(
+            "BROWSER_QUOTE_CACHE_TTL_S", 120.0
+        )
+
 
     @property
     def smtp_enabled(self) -> bool:
@@ -87,23 +129,22 @@ class Settings:
 
     @property
     def llm_api_key(self) -> str | None:
-        """Prefer DeepSeek; fall back to OPENAI_API_KEY if set."""
-        return (
-            self.DEEPSEEK_API_KEY
-            or os.getenv("DEEPSEEK_API_KEY")
-            or self.OPENAI_API_KEY
-            or os.getenv("OPENAI_API_KEY")
-        )
+        """DeepSeek API key only."""
+        return self.DEEPSEEK_API_KEY or os.getenv("DEEPSEEK_API_KEY")
 
     @property
+    def llm_enabled(self) -> bool:
+        """Whether DeepSeek-backed LLM features are configured."""
+        return bool(self.llm_api_key)
+
+    # Legacy aliases — do not reintroduce OpenAI as a provider.
+    @property
     def openai_api_key(self) -> str | None:
-        """Backward-compatible alias for ``llm_api_key``."""
         return self.llm_api_key
 
     @property
     def openai_enabled(self) -> bool:
-        """Whether LLM-backed features are configured (DeepSeek / compatible key)."""
-        return bool(self.llm_api_key)
+        return self.llm_enabled
 
 
 settings = Settings()

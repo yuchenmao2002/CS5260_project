@@ -156,28 +156,49 @@ def format_graph_flight(choice: dict, index: int) -> dict:
     """Convert a graph flight choice into the API response shape."""
     from smartflight.agent.filter_flights import explore_url_for_choice
 
+    is_search_entry = (
+        choice.get("dataMode") == "flight_search_entry"
+        or choice.get("quoteStatus") == "search_entry"
+    )
+    is_page_reference = choice.get("dataMode") in {
+        "flight_page_reference",
+        "flight_budget_estimate",
+        "flight_historical_reference",
+        "flight_unavailable",
+    } or (
+        choice.get("quoteStatus") in {"estimated", "historical_reference", "unavailable"}
+        and not (choice.get("flights") or [])
+    )
     legs = []
 
     outbound_flights = choice.get("flights") or []
-    if not outbound_flights:
-        raise ValueError("Flight choice is missing outbound flight segments.")
-    outbound_leg = _process_flight_segments(
-        outbound_flights,
-        choice.get("airlines"),
-        choice.get("duration"),
-    )
-    if outbound_leg:
-        legs.append(outbound_leg)
-
-    inbound_flights = choice.get("flights_2") or []
-    if inbound_flights:
-        inbound_leg = _process_flight_segments(
-            inbound_flights,
-            choice.get("airlines_2"),
-            choice.get("duration_2"),
+    origin = str(choice.get("from_airport") or "").strip() or None
+    destination = str(choice.get("to_airport") or "").strip() or None
+    departure_date = str(choice.get("departure_date") or "").strip() or None
+    return_date = str(choice.get("return_date") or "").strip() or None
+    if not outbound_flights and (is_search_entry or is_page_reference):
+        # No fake priced legs — frontend renders a dedicated reference / entry card.
+        legs = []
+    else:
+        if not outbound_flights:
+            raise ValueError("Flight choice is missing outbound flight segments.")
+        outbound_leg = _process_flight_segments(
+            outbound_flights,
+            choice.get("airlines"),
+            choice.get("duration"),
         )
-        if inbound_leg:
-            legs.append(inbound_leg)
+        if outbound_leg:
+            legs.append(outbound_leg)
+
+        inbound_flights = choice.get("flights_2") or []
+        if inbound_flights:
+            inbound_leg = _process_flight_segments(
+                inbound_flights,
+                choice.get("airlines_2"),
+                choice.get("duration_2"),
+            )
+            if inbound_leg:
+                legs.append(inbound_leg)
 
     trip_type = choice.get("trip", "one_way")
     if len(legs) == 2 and trip_type == "one_way":
@@ -185,22 +206,65 @@ def format_graph_flight(choice: dict, index: int) -> dict:
     elif len(legs) > 2:
         trip_type = "multi_city"
 
-    outbound_price = float(choice.get("price") or 0.0)
-    inbound_price = choice.get("price_2")
-    total_price = outbound_price
-    if inbound_price is not None:
-        total_price = outbound_price + float(inbound_price)
+    # Round-trip live quotes store the full combination total in `price` (price_2 unused).
+    total_price = float(choice.get("price") or 0.0)
+    if choice.get("price_2") is not None and choice.get("quoteStatus") not in {
+        "live_quote",
+        "quoted",
+    }:
+        # Legacy / non-live shapes only.
+        total_price = total_price + float(choice.get("price_2") or 0.0)
 
     # Hotel-style: open a dated Google Flights search page, not airline checkout.
     booking_url = _extract_booking_url(choice) or explore_url_for_choice(choice)
 
-    return {
+    quote_status = choice.get("quoteStatus") or "live_quote"
+    data_mode = choice.get("dataMode")
+    if not data_mode:
+        if quote_status == "historical_reference":
+            data_mode = "flight_historical_reference"
+        elif quote_status == "unavailable" or is_page_reference:
+            data_mode = "flight_unavailable" if quote_status == "unavailable" else "flight_search_entry"
+        elif is_search_entry:
+            data_mode = "flight_search_entry"
+        else:
+            data_mode = "live_flight_quote"
+            quote_status = "live_quote"
+
+    outbound_origin = choice.get("outbound_origin") or origin
+    outbound_destination = choice.get("outbound_destination") or destination
+    if not outbound_origin and legs:
+        outbound_origin = str(legs[0].get("departure") or "").split()[0] or None
+    if not outbound_destination and legs:
+        outbound_destination = str(legs[0].get("arrival") or "").split()[0] or None
+
+    payload = {
         "id": f"result-{index}",
         "price": total_price,
         "tripType": trip_type,
         "legs": legs,
         "bookingUrl": booking_url,
+        "dataMode": data_mode,
+        "quoteStatus": quote_status,
+        "summary": choice.get("summary"),
+        "currency": choice.get("currency"),
+        "fromAirport": outbound_origin,
+        "toAirport": outbound_destination,
+        "outboundOrigin": outbound_origin,
+        "outboundDestination": outbound_destination,
+        "returnOrigin": choice.get("return_origin"),
+        "returnDestination": choice.get("return_destination"),
+        "departureDate": departure_date,
+        "returnDate": return_date,
+        "priceLow": choice.get("priceLow"),
+        "priceHigh": choice.get("priceHigh"),
+        "priceSource": choice.get("priceSource") or quote_status,
+        "priceBasis": choice.get("priceBasis") or "per_person",
+        "itineraryCompatibility": choice.get("itineraryCompatibility"),
+        "compatibilityNotes": choice.get("compatibilityNotes"),
+        "sampleCount": choice.get("sampleCount"),
     }
+    return payload
 
 
 def format_demo_flight(flight: dict) -> dict:

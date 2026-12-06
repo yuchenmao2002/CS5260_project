@@ -138,7 +138,8 @@ def extract_preference_node(state: AgentState) -> AgentState:
     raise_if_progress_cancelled(state.get("progress_id"))
     intent = state.get("travel_intent")
     if isinstance(intent, dict) and intent.get("wants_flights") is False:
-        return {"clarification": None}
+        # Do not touch clarification — extract_query may write it in the same parallel step.
+        return {}
 
     existing_preference = state.get("flight_preference") or {}
     existing_alert_request = state.get("alert_request") or {}
@@ -162,7 +163,7 @@ def _extract_preference_impl(
     existing_alert_request: dict,
     user_filters: list,
 ) -> AgentState:
-    if not settings.openai_enabled:
+    if not settings.llm_enabled:
         raise ValueError("DEEPSEEK_API_KEY not set")
     client = get_llm_client()
 
@@ -238,6 +239,13 @@ Extraction rules:
     }
 
     merged_preference.update(_preference_from_filters(user_filters))
+    profile_prefs = (state.get("user_context") or {}).get("preferences") or {}
+    if hasattr(profile_prefs, "model_dump"):
+        profile_prefs = profile_prefs.model_dump()
+    if isinstance(profile_prefs, dict) and profile_prefs.get("directOnly") and merged_preference.get("direct_only") is None:
+        merged_preference["direct_only"] = True
+        if merged_preference.get("max_stops") is None:
+            merged_preference["max_stops"] = 0
 
     merged_alert_request = _infer_alert_request(user_input, existing_alert_request)
 

@@ -76,4 +76,14 @@ class AgentState(TypedDict):
     trip_brief: NotRequired[Optional[dict]]        # agreed requirements; never stores live prices or hours
     trip_clarification: NotRequired[Optional[dict]]
     hotel_choices: NotRequired[Optional[List[dict]]]
+    # Response-only display cards for this turn (empty list = no cards; never means "clear memory").
+    attraction_choices: NotRequired[Optional[List[dict]]]
     itinerary_plan: NotRequired[Optional[dict]]
+    # Durable conversation attraction memory (multi result-set).
+    attraction_result_sets: NotRequired[Optional[List[dict]]]
+    attraction_selection: NotRequired[Optional[dict]]
+    pending_clarification: NotRequired[Optional[dict]]
+    trip_brief_version: NotRequired[Optional[str]]
+    trip_task_id: NotRequired[Optional[str]]
+    # Authoritative per-turn semantic decision (Unified TurnDecision).
+    turn_decision: NotRequired[Optional[dict]]

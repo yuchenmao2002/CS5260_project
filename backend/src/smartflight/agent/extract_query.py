@@ -244,11 +244,92 @@ def extract_query_node(state: AgentState) -> AgentState:
     except Exception:
         logger.warning("Flight query extraction failed; seeding from trip brief if possible", exc_info=True)
         extracted = {}
+    extracted = _merge_deterministic_flight_fields(state, extracted)
     return enrich_flight_state_from_trip(state, extracted)
 
 
+def _merge_deterministic_flight_fields(state: AgentState, extracted: dict) -> dict:
+    """Fill explicit IATA/date gaps when the LLM omits codes that are already in the text."""
+    from smartflight.services.nlu import (
+        _infer_dates,
+        _infer_destinations,
+        _infer_origin,
+        extract_explicit_iata_route,
+    )
+
+    message = state.get("user_input") or ""
+    previous_query = state.get("flight_query") or {}
+    clar = state.get("clarification") or {}
+    if clar.get("partial_flight_query"):
+        previous_query = {**previous_query, **(clar.get("partial_flight_query") or {})}
+
+    origin, dests = extract_explicit_iata_route(message)
+    if not origin:
+        origin, _ = _infer_origin(message, state.get("user_context"), previous_query)
+    if not dests:
+        dests = _infer_destinations(message, previous_query, origin)
+    dep, ret = _infer_dates(message, previous_query)
+
+    out = dict(extracted or {})
+    fq = dict(out.get("flight_query") or {})
+    clarification = dict(out.get("clarification") or {})
+    partial = dict(clarification.get("partial_flight_query") or fq or {})
+
+    if origin and not fq.get("from_airport") and not partial.get("from_airport"):
+        partial["from_airport"] = origin
+        fq["from_airport"] = origin
+    if dests and not fq.get("to_airports") and not partial.get("to_airports"):
+        partial["to_airports"] = dests
+        fq["to_airports"] = dests
+    if dep and not fq.get("departure_date") and not partial.get("departure_date"):
+        partial["departure_date"] = dep
+        fq["departure_date"] = dep
+    if ret and not fq.get("return_date") and not partial.get("return_date"):
+        partial["return_date"] = ret
+        fq["return_date"] = ret
+
+    # If deterministic fields complete the query, drop stale all-missing clarification.
+    have_origin = fq.get("from_airport") or partial.get("from_airport")
+    have_dest = fq.get("to_airports") or partial.get("to_airports")
+    have_date = fq.get("departure_date") or partial.get("departure_date")
+    if have_origin and have_dest and have_date:
+        out["flight_query"] = {
+            **partial,
+            **{k: v for k, v in fq.items() if v not in (None, [], "")},
+            "from_airport": have_origin,
+            "to_airports": have_dest if isinstance(have_dest, list) else [have_dest],
+            "departure_date": have_date,
+            "passengers": fq.get("passengers") or partial.get("passengers") or 1,
+            "seat_classes": fq.get("seat_classes") or partial.get("seat_classes") or "economy",
+            "trip": fq.get("trip") or partial.get("trip") or "one_way",
+        }
+        out["clarification"] = None
+        out["error_message"] = None
+        return out
+
+    if clarification or partial:
+        clarification["partial_flight_query"] = {
+            k: v for k, v in partial.items() if v not in (None, [], "")
+        }
+        needed = list(clarification.get("needed_fields") or [])
+        if have_origin and "origin" in needed:
+            needed = [f for f in needed if f != "origin"]
+        if have_dest and "destination" in needed:
+            needed = [f for f in needed if f != "destination"]
+        if have_date and "departure_date" in needed:
+            needed = [f for f in needed if f != "departure_date"]
+        clarification["needed_fields"] = needed
+        clarification["can_search"] = not needed
+        out["clarification"] = clarification if needed else None
+        if not needed and have_origin and have_dest and have_date:
+            out["flight_query"] = clarification.get("partial_flight_query")
+    elif fq:
+        out["flight_query"] = fq
+    return out
+
+
 def _extract_query_impl(state: AgentState) -> dict:
-    if not settings.openai_enabled:
+    if not settings.llm_enabled:
         raise ValueError("DEEPSEEK_API_KEY not set")
     client = get_llm_client()
 
