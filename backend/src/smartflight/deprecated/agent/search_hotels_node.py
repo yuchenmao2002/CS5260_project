@@ -32,6 +32,13 @@ def search_hotels_node(state: AgentState) -> dict:
     if not force_hotels:
         return {}
 
+    # Province labels (四川) are too broad for hotel quotes; prefer itinerary hub city.
+    from smartflight.services.trip_flight_bridge import flight_destination_city
+
+    hub_city = flight_destination_city(brief, state)
+    if hub_city and hub_city != brief.get("destination"):
+        brief = {**brief, "destination": hub_city, "destination_label": hub_city}
+
     emit_progress(
         progress_id,
         "searching_hotels",

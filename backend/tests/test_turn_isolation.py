@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from smartflight.agent.plan_trip import plan_trip_node
+from smartflight.deprecated.agent.plan_trip import plan_trip_node
 from smartflight.routers.chat import _scope_turn_results
 from smartflight.services.browser_quote.health import (
     allow_request,
@@ -118,8 +118,8 @@ def test_plan_trip_skips_itinerary_without_plan_op(monkeypatch):
         calls["build"] += 1
         raise AssertionError("itinerary planner must not run")
 
-    monkeypatch.setattr("smartflight.agent.plan_trip.build_itinerary", boom)
-    monkeypatch.setattr("smartflight.agent.plan_trip.search_scenic_5a", lambda *a, **k: [])
+    monkeypatch.setattr("smartflight.deprecated.agent.plan_trip.build_itinerary", boom)
+    monkeypatch.setattr("smartflight.deprecated.agent.plan_trip.search_scenic_5a", lambda *a, **k: [])
 
     out = plan_trip_node(
         {

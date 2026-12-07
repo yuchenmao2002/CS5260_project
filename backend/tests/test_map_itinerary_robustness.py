@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from smartflight.agent.plan_trip import plan_trip_node
+from smartflight.deprecated.agent.plan_trip import plan_trip_node
 from smartflight.services.attraction_memory import (
     append_result_set,
     build_result_set,
@@ -27,7 +27,7 @@ from smartflight.services.geo_resolver import (
 )
 from smartflight.services.itinerary_constraint import plan_constrained_days
 from smartflight.services.itinerary_plan import _span, build_itinerary
-from smartflight.services.itinerary_validate import validate_itinerary
+from smartflight.deprecated.services.itinerary_validate import validate_itinerary
 from smartflight.services.nlu import _build_input_state
 from smartflight.services.travel_time import HaversineTravelTimeEstimator
 
@@ -412,9 +412,9 @@ def test_phase1_plan_trip_reuses_sets_without_reclearing(monkeypatch):
     def boom(*args, **kwargs):
         raise AssertionError("should not re-search attractions when reusing sets")
 
-    monkeypatch.setattr("smartflight.agent.plan_trip.search_scenic_5a", boom)
+    monkeypatch.setattr("smartflight.deprecated.agent.plan_trip.search_scenic_5a", boom)
     monkeypatch.setattr(
-        "smartflight.agent.plan_trip.build_itinerary",
+        "smartflight.deprecated.agent.plan_trip.build_itinerary",
         lambda brief, attractions=None, **kwargs: {
             "destination": brief.get("destination"),
             "days": [],
@@ -426,7 +426,7 @@ def test_phase1_plan_trip_reuses_sets_without_reclearing(monkeypatch):
         },
     )
     monkeypatch.setattr(
-        "smartflight.agent.plan_trip.extract_selection_patch_llm",
+        "smartflight.deprecated.agent.plan_trip.extract_selection_patch_llm",
         lambda **kwargs: None,
     )
 

@@ -1,4 +1,4 @@
-from smartflight.agent import extract_preference
+from smartflight.deprecated.agent import extract_preference
 from smartflight.services import nlu
 
 

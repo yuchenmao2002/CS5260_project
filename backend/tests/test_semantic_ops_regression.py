@@ -13,7 +13,7 @@ from smartflight.services.attraction_selection import (
 from smartflight.services.intent_validate import merge_product_ops
 from smartflight.services.itinerary_constraint import plan_constrained_days
 from smartflight.services.itinerary_plan import build_itinerary
-from smartflight.services.itinerary_validate import validate_itinerary
+from smartflight.deprecated.services.itinerary_validate import validate_itinerary
 from smartflight.services.pending_clarification import (
     is_open,
     make_pending,

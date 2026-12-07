@@ -702,9 +702,9 @@ def _run_trip_tools_parallel(
 
     from concurrent.futures import ThreadPoolExecutor
 
-    from smartflight.agent.plan_trip import plan_trip_node
+    from smartflight.deprecated.agent.plan_trip import plan_trip_node
     from smartflight.agent.search_flights import search_flights_node
-    from smartflight.agent.search_hotels_node import search_hotels_node
+    from smartflight.deprecated.agent.search_hotels_node import search_hotels_node
 
     plan_state = {
         "travel_intent": intent,
@@ -1022,14 +1022,6 @@ def run_flight_search(
     Run the full flight agent pipeline and return the graph state.
     """
     resolved_session_id = _resolve_session_id(session_id)
-    previous_state = _safe_get_previous_state(resolved_session_id)
-    input_state = _build_input_state(
-        message,
-        user_context,
-        resolved_session_id,
-        progress_id,
-        previous_state,
-    )
 
     try:
         if not settings.llm_enabled:
@@ -1041,7 +1033,15 @@ def run_flight_search(
 
         logger.info("DeepSeek extraction started", extra={"session_id": resolved_session_id})
         thread_config = {"configurable": {"thread_id": resolved_session_id}}
-        result = graph.invoke(input_state, config=thread_config)
+        result = graph.invoke(
+            {
+                "user_input": message,
+                "session_id": resolved_session_id,
+                "progress_id": progress_id,
+                "user_context": user_context or {},
+            },
+            config=thread_config,
+        )
         logger.info(
             "DeepSeek extraction completed",
             extra={
@@ -1053,16 +1053,19 @@ def run_flight_search(
     except ProgressCancelledError:
         raise
     except Exception as e:
-        result = _fallback_result(
-            message,
-            user_context,
-            previous_state,
-            resolved_session_id,
-            progress_id,
-            e,
-        )
-        _persist_fallback_result(result, resolved_session_id)
-        return result
+        logger.exception("ReAct turn failed")
+        return {
+            "session_id": resolved_session_id,
+            "progress_id": progress_id,
+            "user_input": message,
+            "messages": [{"role": "assistant", "content": "This turn failed before a reliable answer was ready."}],
+            "result_store": {"this_turn": {}},
+            "error_message": str(e),
+            "flight_choices": None,
+            "hotel_choices": None,
+            "itinerary_plan": None,
+            "attraction_choices": None,
+        }
 
 
 def parse_flight_intent(message: str) -> dict:

@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import logging
 from datetime import date
-from typing import Literal, Optional
+from typing import Any, Literal, Optional, get_args
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from smartflight.agent.state import AgentState
 from smartflight.config import settings
@@ -63,6 +63,26 @@ TaskOp = Literal[
 ]
 
 
+_ALLOWED_TURN_INTENTS = frozenset(get_args(TurnIntent))
+_ALLOWED_TASK_OPS = frozenset(get_args(TaskOp))
+# Models sometimes put lifecycle ops into turn_intents; move/drop instead of failing parse.
+_LIFECYCLE_AS_INTENT = frozenset(
+    {
+        "plan_itinerary",
+        "select_attractions",
+        "fact_check",
+        "compare",
+        "new_task",
+        "continue_task",
+        "modify_task",
+        "refresh",
+        "discuss_results",
+        "cancel_task",
+        "assist",
+    }
+)
+
+
 class TripExtraction(BaseModel):
     """Per-turn agent judgment: which intents fired, then the field patch for those intents."""
 
@@ -71,7 +91,8 @@ class TripExtraction(BaseModel):
         description=(
             "Intents expressed in the LATEST user message only. "
             "Judge meaning from paraphrase; do not require fixed keywords. "
-            "Empty list if the message adds nothing to the trip brief."
+            "Empty list if the message adds nothing to the trip brief. "
+            "Do NOT put plan_itinerary / select_attractions / refresh here — use task_op."
         ),
     )
     task_op: Optional[TaskOp] = Field(
@@ -173,6 +194,32 @@ class TripExtraction(BaseModel):
         default=None,
         description="Unused. Do not put prices, opening hours, or weather here.",
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _sanitize_lifecycle_vs_intents(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        raw_intents = list(data.get("turn_intents") or [])
+        kept: list[str] = []
+        task_op = data.get("task_op")
+        for item in raw_intents:
+            value = str(item or "").strip()
+            if not value:
+                continue
+            if value in _LIFECYCLE_AS_INTENT:
+                if not task_op and value in _ALLOWED_TASK_OPS:
+                    task_op = value
+                continue
+            if value in _ALLOWED_TURN_INTENTS:
+                kept.append(value)
+            # Drop unknown literals instead of failing the whole TripExtraction parse.
+        data["turn_intents"] = kept
+        if task_op in _ALLOWED_TASK_OPS:
+            data["task_op"] = task_op
+        elif task_op is not None and task_op not in _ALLOWED_TASK_OPS:
+            data["task_op"] = None
+        return data
 
 
 def extract_trip_node(state: AgentState) -> dict:

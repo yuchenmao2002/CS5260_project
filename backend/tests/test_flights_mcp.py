@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from smartflight.agent import search_flights as search_flights_module
-from smartflight.services import flights_mcp
+from smartflight.deprecated.services import flights_mcp
 
 
 def test_search_one_way_adapts_fast_flights_shape(monkeypatch):

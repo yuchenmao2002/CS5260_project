@@ -4,9 +4,9 @@ from datetime import date
 from types import SimpleNamespace
 from uuid import uuid4
 
-from smartflight.agent import guardrail as guardrail_module
-from smartflight.agent.agent import route_after_extraction, route_after_flights
-from smartflight.agent.plan_trip import plan_trip_node
+from smartflight.deprecated.agent import guardrail as guardrail_module
+from smartflight.agent.agent import route_after_reason
+from smartflight.deprecated.agent.plan_trip import plan_trip_node
 from smartflight.services import nlu as nlu_service
 from smartflight.services.hotel_search import search_hotels
 from smartflight.services.itinerary_plan import build_itinerary
@@ -446,7 +446,7 @@ def test_hotel_search_no_llm_or_preset_fallback(monkeypatch):
 
 
 def test_new_york_guide_is_available():
-    from smartflight.services.destination_guides import guide_for, pick_stops
+    from smartflight.deprecated.services.destination_guides import guide_for, pick_stops
 
     guide = guide_for("New York")
     assert guide is not None
@@ -557,21 +557,21 @@ def test_itinerary_searches_again_for_every_plan(monkeypatch):
 
 
 def test_plan_trip_ignores_previous_live_results(monkeypatch):
-    from smartflight.agent.search_hotels_node import search_hotels_node
+    from smartflight.deprecated.agent.search_hotels_node import search_hotels_node
 
     monkeypatch.setattr(
-        "smartflight.agent.search_hotels_node.search_hotels",
+        "smartflight.deprecated.agent.search_hotels_node.search_hotels",
         lambda brief: [{"id": "fresh", "searchedAt": "now"}],
     )
     monkeypatch.setattr(
-        "smartflight.agent.plan_trip.build_itinerary",
+        "smartflight.deprecated.agent.plan_trip.build_itinerary",
         lambda brief, attractions=None, **kwargs: {
             "destination": brief["destination"],
             "days": [],
             "searchedAt": "now",
         },
     )
-    monkeypatch.setattr("smartflight.agent.plan_trip.search_scenic_5a", lambda brief, limit=20: [])
+    monkeypatch.setattr("smartflight.deprecated.agent.plan_trip.search_scenic_5a", lambda brief, limit=20: [])
 
     state = {
         "progress_id": None,
@@ -589,131 +589,31 @@ def test_plan_trip_ignores_previous_live_results(monkeypatch):
     assert "hotel_choices" not in result
 
 
-def test_route_waits_for_a_confirmed_brief_before_searching():
-    waiting = {
-        "travel_intent": {"wants_flights": True, "wants_itinerary": True, "wants_hotels": True},
-        "flight_query": {"from_airport": "SIN", "to_airports": ["HND"]},
-        "clarification": None,
-        "error_message": None,
-        "trip_clarification": {"action": "discuss", "can_plan": False},
-        "turn_decision": {
-            "business_ops": ["flight_search", "hotel_search", "plan_itinerary"],
-            "act": "clarify",
-            "execution_intent": {
-                "wants_flights": True,
-                "wants_hotels": True,
-                "wants_itinerary": True,
-                "wants_attractions": False,
-            },
-        },
-    }
-    assert route_after_extraction(waiting) == "end"
-
-    ready = {
-        "travel_intent": {"wants_flights": False, "wants_itinerary": True, "wants_hotels": True},
-        "flight_query": None,
-        "clarification": None,
-        "error_message": None,
-        "trip_clarification": {"action": "plan", "can_plan": True},
-        "turn_decision": {
-            "business_ops": ["hotel_search", "plan_itinerary"],
-            "act": "execute",
-            "execution_intent": {
-                "wants_flights": False,
-                "wants_hotels": True,
-                "wants_itinerary": True,
-                "wants_attractions": False,
-            },
-        },
-    }
-    assert route_after_extraction(ready) == ["search_hotels", "plan_trip"]
-
-    flights_and_trip = {
-        **ready,
-        "travel_intent": {"wants_flights": True, "wants_itinerary": True, "wants_hotels": True},
-        "flight_query": {"from_airport": "SIN", "to_airports": ["HND"]},
-        "turn_decision": {
-            "business_ops": ["flight_search", "hotel_search", "plan_itinerary"],
-            "act": "execute",
-            "execution_intent": {
-                "wants_flights": True,
-                "wants_hotels": True,
-                "wants_itinerary": True,
-                "wants_attractions": False,
-            },
-        },
-    }
-    # Flights, hotels, and itinerary fan out independently (no sequential blocking).
-    assert route_after_extraction(flights_and_trip) == [
-        "search_flights",
-        "search_hotels",
-        "plan_trip",
-    ]
-    assert route_after_flights(flights_and_trip) == "end"
-
-    flight_only = {
-        "travel_intent": {"wants_flights": True, "wants_itinerary": False, "wants_hotels": False},
-        "flight_query": {"from_airport": "SIN", "to_airports": ["HND"]},
-        "clarification": None,
-        "error_message": None,
-        "trip_clarification": None,
-        "turn_decision": {
-            "business_ops": ["flight_search"],
-            "act": "execute",
-            "execution_intent": {
-                "wants_flights": True,
-                "wants_hotels": False,
-                "wants_itinerary": False,
-                "wants_attractions": False,
-            },
-        },
-    }
-    assert route_after_extraction(flight_only) == "search_flights"
-
-
-def test_sticky_itinerary_does_not_rerun_plan_on_quote_refresh():
-    """After a planned trip, refreshing flights+hotels must not call plan_trip."""
-    refresh = {
-        "travel_intent": {
-            "wants_flights": True,
-            "wants_itinerary": True,
-            "wants_hotels": True,
-            "wants_attractions": False,
-        },
-        "flight_query": {"from_airport": "TFU", "to_airports": ["KWL"]},
-        "clarification": None,
-        "error_message": None,
-        "trip_clarification": {"action": "plan", "can_plan": True},
-        "itinerary_plan": {"destination": "Guilin", "days": [{"day": 1}]},
-        "turn_decision": {
-            "act": "execute",
-            "task_relation": "refresh",
-            "business_ops": ["flight_search", "hotel_search"],
-            "execution_intent": {
-                "wants_flights": True,
-                "wants_hotels": True,
-                "wants_itinerary": False,
-                "wants_attractions": False,
-            },
-        },
-    }
-    assert route_after_extraction(refresh) == ["search_flights", "search_hotels"]
-
-    hotel_only_refresh = {
-        **refresh,
-        "turn_decision": {
-            "act": "execute",
-            "task_relation": "refresh",
-            "business_ops": ["hotel_search"],
-            "execution_intent": {
-                "wants_flights": False,
-                "wants_hotels": True,
-                "wants_itinerary": False,
-                "wants_attractions": False,
-            },
-        },
-    }
-    assert route_after_extraction(hotel_only_refresh) == "search_hotels"
+def test_route_follows_tool_calls_not_saved_products():
+    assert route_after_reason({"messages": [{"role": "assistant", "content": "好的"}], "tool_rounds": 0}) == "end"
+    assert (
+        route_after_reason(
+            {
+                "messages": [
+                    {
+                        "role": "assistant",
+                        "pending_tool_calls": [{"name": "search_flights"}, {"name": "search_hotels"}],
+                    }
+                ],
+                "tool_rounds": 0,
+            }
+        )
+        == "tools"
+    )
+    assert (
+        route_after_reason(
+            {
+                "messages": [{"role": "assistant", "pending_tool_calls": [{"name": "search_flights"}]}],
+                "tool_rounds": 2,
+            }
+        )
+        == "end"
+    )
 
 
 def test_guardrail_accepts_hotel_request(monkeypatch):
@@ -806,7 +706,7 @@ def test_llm_patch_delegate_and_interests():
 
 
 def test_extract_trip_node_uses_llm_patch(monkeypatch):
-    from smartflight.agent import extract_trip as extract_trip_module
+    from smartflight.deprecated.agent import extract_trip as extract_trip_module
 
     class _FakeSettings:
         openai_enabled = True
@@ -852,7 +752,7 @@ def test_extract_trip_node_uses_llm_patch(monkeypatch):
 
 
 def test_theme_plurals_and_aliases_normalize_robustly():
-    from smartflight.services.destination_guides import pick_stops
+    from smartflight.deprecated.services.destination_guides import pick_stops
     from smartflight.services.themes import extract_themes_from_text, normalize_themes
 
     assert extract_themes_from_text("museums") == ["museums"]
@@ -1340,7 +1240,7 @@ def test_bali_llm_itinerary_fills_week(monkeypatch):
 
 def test_guardrail_honors_turn_decision_without_reclassifying(monkeypatch):
     """Guardrail is a thin scope gate; product intent already lives on TurnDecision."""
-    from smartflight.agent import guardrail as guardrail_module
+    from smartflight.deprecated.agent import guardrail as guardrail_module
 
     result = guardrail_module.intent_guardrail_node(
         {
@@ -1493,7 +1393,7 @@ def test_agent_patch_recommend_clears_wrong_destination(monkeypatch):
 
 
 def test_normalize_turn_patch_strips_origin_as_destination():
-    from smartflight.agent.extract_trip import _normalize_turn_patch
+    from smartflight.deprecated.agent.extract_trip import _normalize_turn_patch
 
     cleaned = _normalize_turn_patch(
         {
@@ -1694,10 +1594,10 @@ def test_fallback_conversation_persists_and_researches(monkeypatch):
     monkeypatch.setattr(nlu_service.settings, "DEEPSEEK_API_KEY", None)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
-    monkeypatch.setattr("smartflight.agent.search_hotels_node.search_hotels", counting_hotels)
+    monkeypatch.setattr("smartflight.deprecated.agent.search_hotels_node.search_hotels", counting_hotels)
     monkeypatch.setattr(ilm, "generate_llm_itinerary", fake_gen)
     monkeypatch.setattr(ilm, "regenerate_with_feedback", lambda **kwargs: None)
-    monkeypatch.setattr("smartflight.agent.plan_trip.search_scenic_5a", lambda brief, limit=20: [])
+    monkeypatch.setattr("smartflight.deprecated.agent.plan_trip.search_scenic_5a", lambda brief, limit=20: [])
 
     session_id = f"trip-{uuid4()}"
     first = nlu_service.run_flight_search("帮我规划东京行程并订酒店", session_id=session_id)

@@ -452,11 +452,10 @@ def _finalize_reply(result: dict, fallback: str | None) -> str:
 
 
 def _scope_turn_results(result: dict) -> dict:
-    """Drop sticky LangGraph history cards that this turn did not execute.
-
-    travel_intent may still list historical products; only business_ops /
-    execution_intent authorize attaching itinerary / attractions / hotels / flights.
-    """
+    """Legacy helper. The ReAct path already stores only this turn's tool output."""
+    store = result.get("result_store") if isinstance(result.get("result_store"), dict) else None
+    if store is not None and "this_turn" in store:
+        return result
     scoped = dict(result)
     decision = scoped.get("turn_decision") if isinstance(scoped.get("turn_decision"), dict) else {}
     ops = business_ops(scoped)
@@ -647,6 +646,60 @@ def _fallback_alert_request_from_message(message: str) -> dict:
     return {"intent": "create" if enabled else "none", "enabled": enabled, "email": email}
 
 
+def _assistant_reply(result: dict) -> str:
+    for message in reversed(result.get("messages") or []):
+        if not isinstance(message, dict) or message.get("role") != "assistant":
+            continue
+        if message.get("tool_calls"):
+            continue
+        text = message.get("content")
+        if isinstance(text, str) and text.strip():
+            return text.strip()
+    return result.get("error_message") or ""
+
+
+def _iter_react_events(result: dict, session_id: str, intent: dict, query: dict):
+    """Render only this turn's tool payloads. No historical card scoping."""
+    this_turn = (result.get("result_store") or {}).get("this_turn") or {}
+    reply = _assistant_reply(result) or "Done."
+    flights = this_turn.get("flights") if "flights" in this_turn else None
+    hotels = this_turn.get("hotels") if "hotels" in this_turn else None
+    attractions = this_turn.get("attractions") if "attractions" in this_turn else None
+    itinerary = this_turn.get("itinerary") if "itinerary" in this_turn else None
+    result_set_id = None
+    flight_query = this_turn.get("flight_query") or query or {}
+    if flights:
+        result_set_id = str(uuid4())
+        store_result_set(session_id, result_set_id, flight_query, flight_choices=flights)
+    display = dict(result)
+    display["flight_choices"] = flights
+    display["hotel_choices"] = hotels
+    display["attraction_choices"] = attractions
+    display["itinerary_plan"] = itinerary
+    response = ChatResponse(
+        reply=reply,
+        flights=_flight_options(flights, flight_query) if flights else None,
+        resultSetId=result_set_id,
+        alertId=None,
+        alertStatus=None,
+        description_of_recommendation=None,
+        intent=intent,
+    )
+    yield _completed_event(session_id, display, _with_live_travel(response, display))
+
+
+def _flight_options(flights: list, query: dict):
+    options = []
+    for index, choice in enumerate(flights, start=1):
+        if not isinstance(choice, dict):
+            continue
+        try:
+            options.append(FlightOption(**format_graph_flight(choice, index)))
+        except Exception:
+            logger.info("Skipped a flight card that did not match the response schema", exc_info=True)
+    return options or None
+
+
 def _iter_response_events(
     result: dict,
     message: str,
@@ -710,6 +763,11 @@ def _iter_response_events(
         if cancelled:
             return f"Okay, I cancelled {cancelled} active alert(s).", "cancelled"
         return "There were no active alerts to cancel.", "cancelled"
+
+    store = result.get("result_store") if isinstance(result.get("result_store"), dict) else None
+    if store is not None and "this_turn" in store:
+        yield from _iter_react_events(result, session_id, intent, query_from_result)
+        return
 
     cancel_reply, cancel_status = _cancel_alerts_if_requested()
     if cancel_reply:

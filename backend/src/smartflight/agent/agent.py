@@ -1,236 +1,396 @@
+"""Lightweight ReAct graph: START → reason → tools → reason → END."""
+
+from __future__ import annotations
+
+import json
 import logging
 
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.graph import END, START, StateGraph
 
-from smartflight.agent.extract_preference import extract_preference_node
-from smartflight.agent.extract_query import extract_query_node
-from smartflight.agent.extract_trip import extract_trip_node
-from smartflight.agent.filter_flights import filter_flights_node
-from smartflight.agent.guardrail import intent_guardrail_node
-from smartflight.agent.plan_trip import plan_trip_node
-from smartflight.agent.search_flights import search_flights_node
-from smartflight.agent.search_hotels_node import search_hotels_node
-from smartflight.agent.state import AgentState
-from smartflight.agent.understand_turn import understand_turn_node
-from smartflight.services.turn_decision import (
-    ATTRACTION_BUSINESS_OPS,
-    HISTORY_LIMIT,
-    ITINERARY_BUSINESS_OPS,
-    business_ops,
-    turn_execution_intent,
+from smartflight.agent.react_tools import (
+    MAX_TOOL_ROUNDS,
+    TOOL_SCHEMAS,
+    execute_tool_calls,
+    model_tool_view,
 )
+from smartflight.agent.state import AgentState
+from smartflight.config import settings
+from smartflight.services.llm import chat_model, get_llm_client
+from smartflight.services.progress import emit_progress, raise_if_progress_cancelled
 
 logger = logging.getLogger(__name__)
 
-
-def route_after_guardrail(state: AgentState) -> str:
-    """If the intent is irrelevant / chitchat handled, terminate; else extract slots."""
-    if state.get("error_message"):
-        decision = state.get("turn_decision") or {}
-        act = decision.get("act") if isinstance(decision, dict) else None
-        if act in {"refuse", "chitchat"}:
-            return "end"
-        # clarify from understand_turn may still need extract_trip to persist pending.
-        if act == "clarify":
-            return "dispatch_extractions"
-        return "end"
-    return "dispatch_extractions"
-
-
-def _trip_action(state: AgentState) -> str | None:
-    clarification = state.get("trip_clarification") or {}
-    action = clarification.get("action")
-    return action if isinstance(action, str) else None
+_SYSTEM = """You are SmartFlight, a travel assistant for itineraries, flights, hotels, and scenic lookups.
+Use the conversation, persisted trip facts, and tool results. Reply in the user's language.
+Call a tool only when the latest user message asks for that task or a refresh of it.
+plan_itinerary does not search flights or hotels.
+search_flights does not plan an itinerary or search hotels.
+search_hotels does not plan an itinerary or search flights.
+query_attractions does not plan an itinerary.
+When the latest user message requests several independent tasks, emit every needed tool call in that same response.
+Do not run a task from earlier turns unless the latest message asks for it again.
+If a required argument is missing, ask a short question and do not call the tool.
+Never invent prices. If a tool status is unavailable, say so and do not call that tool again.
+After tool results, summarize them for the user. Call another tool only when a tool result sets requires_follow_up.
+Set update_trip only when the user is stating their actual trip. A comparison or hypothetical must leave it false.
+Set save_preference only when the user explicitly states a lasting preference.
+If the user only changes the trip or a lasting preference and does not ask for a search or a plan, call record_trip. Do not call a search or planning tool for that.
+Persisted trip facts are context, not an order to re-run tools. The next search inherits them when an argument is omitted.
+"""
 
 
-def dispatch_extractions(state: AgentState) -> dict:
-    return {}
+def _text(message: dict) -> str:
+    content = message.get("content")
+    if isinstance(content, str):
+        return content
+    return "" if content is None else str(content)
 
 
-def join_extractions(state: AgentState) -> dict:
-    """
-    Wait for parallel extractions, then append a single history record for this turn.
-    """
-    history = list(state.get("history") or [])
-    history.append(
-        {
-            "user_input": state.get("user_input"),
-            "flight_query": state.get("flight_query"),
-            "clarification": state.get("clarification"),
-            "flight_preference": state.get("flight_preference"),
-            "trip_brief": state.get("trip_brief"),
-            "trip_clarification": state.get("trip_clarification"),
-            "turn_decision": state.get("turn_decision"),
-        }
+def _migrate(state: dict) -> tuple[list, dict, dict, bool]:
+    messages = [dict(item) for item in (state.get("messages") or []) if isinstance(item, dict)]
+    imported_history = False
+    if not messages and not state.get("history_migrated"):
+        imported_history = True
+        for turn in state.get("history") or []:
+            if not isinstance(turn, dict):
+                continue
+            if turn.get("user_input"):
+                messages.append({"role": "user", "content": str(turn["user_input"])})
+            reply = turn.get("assistant_reply")
+            if reply:
+                messages.append({"role": "assistant", "content": str(reply)})
+    context = dict(state.get("trip_context") or {})
+    brief = state.get("trip_brief") if isinstance(state.get("trip_brief"), dict) else {}
+    if state.get("history_migrated"):
+        brief = {}
+    for key in (
+        "destination",
+        "departure_city",
+        "start_date",
+        "end_date",
+        "days",
+        "travelers",
+        "language",
+    ):
+        if context.get(key) in (None, "") and brief.get(key) not in (None, ""):
+            context[key] = brief[key]
+    if not context.get("origin") and context.get("departure_city"):
+        context["origin"] = context["departure_city"]
+    preferences = dict(state.get("user_preferences") or {})
+    for key in ("interests", "pace", "hotel_area", "direct_only", "seat_class"):
+        if preferences.get(key) in (None, "") and brief.get(key) not in (None, ""):
+            preferences[key] = brief[key]
+    return messages, context, preferences, imported_history
+
+
+def _append_user(messages: list, user_input: str) -> list:
+    text = (user_input or "").strip()
+    if not text:
+        return messages
+    if messages and messages[-1].get("role") == "user" and _text(messages[-1]).strip() == text:
+        return messages
+    messages.append({"role": "user", "content": text})
+    return messages
+
+
+def _context_block(state: dict, context: dict, preferences: dict) -> str:
+    store = state.get("result_store") if isinstance(state.get("result_store"), dict) else {}
+    known = [key for key in ("flights", "hotels", "itinerary", "attractions") if store.get(key)]
+    return (
+        "trip_context="
+        + json.dumps(context, ensure_ascii=False, default=str)
+        + "\nuser_preferences="
+        + json.dumps(preferences, ensure_ascii=False, default=str)
+        + "\nstored_result_kinds="
+        + json.dumps(known, ensure_ascii=False)
     )
-    return {"history": history[-HISTORY_LIMIT:]}
 
 
-def route_after_extraction(state: AgentState) -> list[str] | str:
-    """Fan out tools from THIS-turn business_ops / execution_intent only.
+def _tool_results_need_follow_up(messages: list) -> bool:
+    """A second tool batch is allowed only when a tool result asks for one."""
+    for message in reversed(messages):
+        role = message.get("role")
+        if role in {"user", "assistant"}:
+            break
+        if role != "tool":
+            continue
+        try:
+            body = json.loads(message.get("content") or "{}")
+        except json.JSONDecodeError:
+            continue
+        if isinstance(body, dict) and body.get("requires_follow_up") is True:
+            return True
+    return False
 
-    Sticky travel_intent is conversational context — never an automatic execution trigger.
-    """
-    decision = state.get("turn_decision") or {}
-    act = decision.get("act") if isinstance(decision, dict) else None
-    if act in {"refuse", "chitchat"}:
+
+def _llm_messages(state: dict, messages: list, context: dict, preferences: dict) -> list[dict]:
+    trimmed = []
+    for message in messages[-24:]:
+        role = message.get("role")
+        if role not in {"user", "assistant", "tool"}:
+            continue
+        item = {"role": role, "content": _text(message)}
+        if message.get("tool_calls"):
+            item["tool_calls"] = message["tool_calls"]
+        if message.get("tool_call_id"):
+            item["tool_call_id"] = message["tool_call_id"]
+        trimmed.append(item)
+    return [
+        {"role": "system", "content": _SYSTEM},
+        {"role": "system", "content": _context_block(state, context, preferences)},
+        *trimmed,
+    ]
+
+
+def reason_node(state: AgentState) -> dict:
+    raise_if_progress_cancelled(state.get("progress_id"))
+    messages, context, preferences, imported_history = _migrate(state)
+    followup = bool(messages) and messages[-1].get("role") == "tool"
+    if followup:
+        rounds = int(state.get("tool_rounds") or 0)
+    else:
+        messages = _append_user(messages, state.get("user_input") or "")
+        rounds = 0
+    emit_progress(
+        state.get("progress_id"),
+        "checking_intent",
+        "Understanding this turn...",
+    )
+    updates: dict = {
+        "messages": messages,
+        "trip_context": context,
+        "user_preferences": preferences,
+        "tool_rounds": rounds,
+        "history_migrated": True if imported_history or state.get("messages") or state.get("history_migrated") else False,
+    }
+    if not followup:
+        updates["executed_calls"] = []
+        store = dict(state.get("result_store") or {})
+        store["this_turn"] = {}
+        updates["result_store"] = store
+        updates["flight_choices"] = None
+        updates["hotel_choices"] = None
+        updates["itinerary_plan"] = None
+        updates["attraction_choices"] = None
+    if not settings.llm_enabled:
+        messages = list(messages)
+        messages.append(
+            {
+                "role": "assistant",
+                "content": "The travel model is unavailable, so I cannot continue this turn.",
+            }
+        )
+        updates["messages"] = messages
+        updates["error_message"] = "llm_disabled"
+        return updates
+
+    # First response of a turn may call tools. Later rounds summarize unless a tool
+    # result sets requires_follow_up. At the budget, tools are unbound so the model
+    # must produce the user-facing reply.
+    allow_tools = rounds < MAX_TOOL_ROUNDS and (not followup or _tool_results_need_follow_up(messages))
+    client = get_llm_client()
+    llm_messages = _llm_messages({**state, **updates}, messages, context, preferences)
+    response = client.chat.completions.create(
+        model=chat_model(),
+        messages=llm_messages,
+        tools=TOOL_SCHEMAS if allow_tools else None,
+        temperature=0.2,
+    )
+    message = response.choices[0].message
+    content = message.content or ""
+    if not allow_tools and not content.strip():
+        response = client.chat.completions.create(
+            model=chat_model(),
+            messages=[
+                *llm_messages,
+                {
+                    "role": "user",
+                    "content": "Summarize the tool results for the user in natural language. Do not call tools.",
+                },
+            ],
+            tools=None,
+            temperature=0.2,
+        )
+        message = response.choices[0].message
+        content = message.content or ""
+    tool_calls = []
+    if not allow_tools:
+        message_tool_calls = []
+    else:
+        message_tool_calls = list(message.tool_calls or [])
+    for call in message_tool_calls:
+        raw = call.function.arguments or "{}"
+        try:
+            arguments = json.loads(raw)
+        except json.JSONDecodeError:
+            arguments = {}
+        if not isinstance(arguments, dict):
+            arguments = {}
+        tool_calls.append(
+            {
+                "id": call.id,
+                "type": "function",
+                "function": {"name": call.function.name, "arguments": raw},
+                "name": call.function.name,
+                "arguments": arguments,
+            }
+        )
+    if not content.strip() and not tool_calls:
+        content = "I could not produce a reply for this turn."
+    assistant = {"role": "assistant", "content": content}
+    if tool_calls:
+        assistant["tool_calls"] = [
+            {
+                "id": call["id"],
+                "type": "function",
+                "function": call["function"],
+            }
+            for call in tool_calls
+        ]
+        assistant["pending_tool_calls"] = tool_calls
+    messages = list(messages)
+    messages.append(assistant)
+    updates["messages"] = messages
+    updates["pending_action"] = None
+    logger.info(
+        "Reason completed tool_calls=%s rounds=%s",
+        ",".join(call["name"] for call in tool_calls) or "-",
+        rounds,
+    )
+    return updates
+
+
+def route_after_reason(state: AgentState) -> str:
+    messages = state.get("messages") or []
+    if not messages:
         return "end"
-
-    ops = business_ops(state)
-    execution = turn_execution_intent(state)
-    action = _trip_action(state)
-    task_relation = decision.get("task_relation") if isinstance(decision, dict) else None
-
-    # Clarifying questions: do not run tools (except when act is execute).
-    if action == "discuss" and act == "clarify":
-        return "end"
-    if act == "clarify" and not ops:
-        return "end"
-
-    # Discuss-results / hold without executable ops → end.
-    if action == "discuss" and not ops:
-        return "end"
-    if action == "hold" and not ops:
-        return "end"
-
-    clarification = state.get("clarification") or {}
-    flights_blocked = bool(clarification) and not clarification.get("can_search", True)
-
-    run_flights = bool(execution["wants_flights"]) or ("flight_search" in ops)
-    run_hotels = bool(execution["wants_hotels"]) or ("hotel_search" in ops)
-    run_plan = bool(execution["wants_itinerary"]) or bool(ops & (ITINERARY_BUSINESS_OPS | ATTRACTION_BUSINESS_OPS))
-
-    # Confirmation / ready turn: only execute products that this turn's ops requested.
-    # Never revive sticky wants_itinerary just because action == plan.
-    if action == "plan" and not ops and task_relation in {None, "continue_task", "answer_clarification"}:
-        # Legacy confirm without ops: allow hotels/flights/plan only if execution flags set.
-        # If execution is empty, do nothing (prevents silent replan).
-        pass
-
-    if state.get("error_message") and act not in {None, "execute", "answer_direct"}:
-        next_err: list[str] = []
-        if run_hotels:
-            next_err.append("search_hotels")
-        if run_plan:
-            next_err.append("plan_trip")
-        if next_err:
-            return next_err if len(next_err) > 1 else next_err[0]
-        return "end"
-
-    # Independent gates: missing flight slots must not block hotels / itinerary.
-    next_nodes: list[str] = []
-    if run_flights and not flights_blocked and state.get("flight_query"):
-        next_nodes.append("search_flights")
-    if run_hotels:
-        # Hotels may run once trip discussion reached plan/hold OR ops explicitly request
-        # hotel_search (refresh) even when trip_clarification is stale.
-        if action in {"plan", "hold", None} or "hotel_search" in ops or task_relation == "refresh":
-            next_nodes.append("search_hotels")
-    if run_plan:
-        if action in {"plan", "hold", None, "discuss"} or task_relation in {
-            "refresh",
-            "modify_task",
-            "continue_task",
-            "answer_clarification",
-            "new_task",
-        }:
-            # Attraction fact-check / compare can run under discuss; itinerary build needs plan/hold
-            # or explicit plan_itinerary op.
-            if "plan_itinerary" in ops and action == "discuss" and act != "execute":
-                pass
-            else:
-                next_nodes.append("plan_trip")
-
-    seen: set[str] = set()
-    ordered = []
-    for name in next_nodes:
-        if name not in seen:
-            seen.add(name)
-            ordered.append(name)
-    if not ordered:
-        return "end"
-    return ordered if len(ordered) > 1 else ordered[0]
-
-
-def route_after_flights(state: AgentState) -> str:
-    """Compatibility shim — flights no longer chain into plan_trip."""
+    last = messages[-1]
+    pending = last.get("pending_tool_calls") or []
+    if pending and int(state.get("tool_rounds") or 0) < MAX_TOOL_ROUNDS:
+        return "tools"
     return "end"
 
 
+def _tagged_cards(items: list, call_id: str, query: dict | None = None) -> list:
+    tagged = []
+    for item in items:
+        card = dict(item) if isinstance(item, dict) else {"value": item}
+        card["tool_call_id"] = call_id
+        if query:
+            card.setdefault("from_airport", query.get("from_airport"))
+            destinations = query.get("to_airports") or []
+            if destinations:
+                card.setdefault("to_airport", destinations[0])
+        tagged.append(card)
+    return tagged
+
+
+def tools_node(state: AgentState) -> dict:
+    raise_if_progress_cancelled(state.get("progress_id"))
+    messages = [dict(item) for item in (state.get("messages") or [])]
+    last = messages[-1] if messages else {}
+    calls = list(last.get("pending_tool_calls") or [])
+    emit_progress(
+        state.get("progress_id"),
+        "running_tools",
+        "Running requested tools...",
+    )
+    results = execute_tool_calls(calls, dict(state))
+    context = dict(state.get("trip_context") or {})
+    preferences = dict(state.get("user_preferences") or {})
+    store = dict(state.get("result_store") or {})
+    this_turn = dict(store.get("this_turn") or {})
+    executed = list(state.get("executed_calls") or [])
+    for call, result in zip(calls, results):
+        messages.append(
+            {
+                "role": "tool",
+                "tool_call_id": call.get("id"),
+                "name": call.get("name"),
+                "content": json.dumps(model_tool_view(result), ensure_ascii=False, default=str)[:8000],
+            }
+        )
+        if result.get("_executed_calls"):
+            executed = list(result["_executed_calls"])
+        arguments = call.get("arguments") if isinstance(call.get("arguments"), dict) else {}
+        # Request order, not completion order. Flags come from this call, not from defaults.
+        if arguments.get("update_trip") is True:
+            for key, value in (result.get("trip_context_patch") or {}).items():
+                if value not in (None, ""):
+                    context[key] = value
+        if arguments.get("save_preference") is True:
+            for key, value in (result.get("preference_patch") or {}).items():
+                if value not in (None, ""):
+                    preferences[key] = value
+        tool = result.get("tool")
+        record = {
+            "id": call.get("id"),
+            "tool": tool,
+            "status": result.get("status"),
+            "arguments": arguments,
+        }
+        if tool == "search_flights":
+            flights = _tagged_cards(list(result.get("flights") or []), call.get("id"), result.get("flight_query"))
+            record["flights"] = flights
+            record["flight_query"] = result.get("flight_query")
+            store["flights"] = flights
+            this_turn["flights"] = list(this_turn.get("flights") or []) + flights
+            queries = list(this_turn.get("flight_queries") or [])
+            if result.get("flight_query"):
+                queries.append(result["flight_query"])
+            this_turn["flight_queries"] = queries
+            this_turn["flight_query"] = queries[-1] if queries else None
+        elif tool == "search_hotels":
+            hotels = list(result.get("hotels") or [])
+            record["hotels"] = hotels
+            store["hotels"] = hotels
+            this_turn["hotels"] = list(this_turn.get("hotels") or []) + hotels
+        elif tool == "plan_itinerary":
+            record["itinerary"] = result.get("itinerary")
+            if arguments.get("update_trip") is True or "itinerary" not in this_turn:
+                store["itinerary"] = result.get("itinerary")
+                this_turn["itinerary"] = result.get("itinerary")
+        elif tool == "query_attractions":
+            attractions = list(result.get("attractions") or [])
+            record["attractions"] = attractions
+            store["attractions"] = attractions
+            this_turn["attractions"] = list(this_turn.get("attractions") or []) + attractions
+        recorded_calls = list(this_turn.get("calls") or [])
+        recorded_calls.append(record)
+        this_turn["calls"] = recorded_calls
+        names = list(this_turn.get("tools") or [])
+        if tool and tool not in names:
+            names.append(tool)
+        this_turn["tools"] = names
+    if results and messages and messages[-(len(results) + 1)].get("pending_tool_calls"):
+        assistant = dict(messages[-(len(results) + 1)])
+        assistant.pop("pending_tool_calls", None)
+        messages[-(len(results) + 1)] = assistant
+    store["this_turn"] = this_turn
+    return {
+        "messages": messages,
+        "trip_context": context,
+        "user_preferences": preferences,
+        "result_store": store,
+        "pending_action": None,
+        "executed_calls": executed,
+        "tool_rounds": int(state.get("tool_rounds") or 0) + 1,
+        "flight_choices": this_turn.get("flights"),
+        "flight_query": this_turn.get("flight_query"),
+        "hotel_choices": this_turn.get("hotels"),
+        "itinerary_plan": this_turn.get("itinerary"),
+        "attraction_choices": this_turn.get("attractions"),
+    }
+
+
 builder = StateGraph(AgentState)
-builder.add_node("understand_turn", understand_turn_node)
-builder.add_node("intent_guardrail", intent_guardrail_node)
-builder.add_node("dispatch_extractions", dispatch_extractions)
-builder.add_node("extract_query", extract_query_node)
-builder.add_node("extract_preference", extract_preference_node)
-builder.add_node("extract_trip", extract_trip_node)
-builder.add_node("join_extractions", join_extractions)
-builder.add_node("search_flights", search_flights_node)
-builder.add_node("filter_flights", filter_flights_node)
-builder.add_node("search_hotels", search_hotels_node)
-builder.add_node("plan_trip", plan_trip_node)
-
-builder.add_edge(START, "understand_turn")
-builder.add_edge("understand_turn", "intent_guardrail")
-builder.add_conditional_edges(
-    "intent_guardrail",
-    route_after_guardrail,
-    {
-        "end": END,
-        "dispatch_extractions": "dispatch_extractions",
-    },
-)
-
-builder.add_edge("dispatch_extractions", "extract_query")
-builder.add_edge("dispatch_extractions", "extract_preference")
-builder.add_edge("dispatch_extractions", "extract_trip")
-builder.add_edge("extract_query", "join_extractions")
-builder.add_edge("extract_preference", "join_extractions")
-builder.add_edge("extract_trip", "join_extractions")
-builder.add_conditional_edges(
-    "join_extractions",
-    route_after_extraction,
-    {
-        "end": END,
-        "search_flights": "search_flights",
-        "search_hotels": "search_hotels",
-        "plan_trip": "plan_trip",
-    },
-)
-
-builder.add_edge("search_flights", "filter_flights")
-builder.add_edge("filter_flights", END)
-builder.add_edge("search_hotels", END)
-builder.add_edge("plan_trip", END)
+builder.add_node("reason", reason_node)
+builder.add_node("tools", tools_node)
+builder.add_edge(START, "reason")
+builder.add_conditional_edges("reason", route_after_reason, {"tools": "tools", "end": END})
+builder.add_edge("tools", "reason")
 
 memory = MemorySaver(serde=JsonPlusSerializer())
 graph = builder.compile(checkpointer=memory)
-
-
-if __name__ == "__main__":
-    thread_config = {"configurable": {"thread_id": "multi_turn_test_session"}}
-
-    def run_test_turn(turn_name: str, user_input: str):
-        print(f"\n{'=' * 15} {turn_name} {'=' * 15}")
-        print(f"User input: {user_input}")
-
-        current_input = {
-            "user_input": user_input,
-            "user_context": {"location": "Singapore"},
-        }
-        result_state = graph.invoke(current_input, thread_config)
-
-        if result_state.get("error_message"):
-            print(f"[System blocked/error]: {result_state['error_message']}")
-            return
-
-        print("[Agent merged state]:")
-        print(f"[TurnDecision] {result_state.get('turn_decision')}")
-        query = result_state.get("flight_query", {}) or {}
-        print(f"[Query] origin: {query.get('from_airport')}")
-        print(f"[Query] destinations: {query.get('to_airports')}")
-
-    run_test_turn("turn 1: unrelated intent", "I want to learn cooking.")
-    run_test_turn("turn 2: destination", "Actually, I want a flight to Tokyo.")

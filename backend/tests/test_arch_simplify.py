@@ -50,6 +50,72 @@ def test_local_5a_seed_restores_wiki_and_map():
     assert palace.get("latitude") is not None
 
 
+def test_province_5a_list_skips_live_wikipedia_crawl():
+    """Province lists match many sites; must not serially hit Wikipedia per card."""
+    with patch(
+        "smartflight.services.wikipedia_entity.resolve_wikipedia_entity"
+    ) as resolve_wiki:
+        cards = search_scenic_5a(
+            {
+                "destination": "浙江",
+                "scenic_region": "浙江",
+                "scenic_5a_only": True,
+                "language": "zh",
+            }
+        )
+        resolve_wiki.assert_not_called()
+    scenic = [c for c in cards if c.get("is5A") and not c.get("informational")]
+    assert len(scenic) > 3
+
+
+def test_sichuan_province_flights_use_chengdu_hubs_only():
+    """Province 5A + Chengdu itinerary must not crawl every Sichuan airport (PZI…)."""
+    from smartflight.services.trip_flight_bridge import (
+        airports_for_city,
+        clear_airport_cache,
+        enrich_flight_state_from_trip,
+        flight_destination_city,
+    )
+
+    clear_airport_cache()
+    assert airports_for_city("四川", allow_llm=False) == ["CTU", "TFU"]
+
+    brief = {
+        "destination": "四川",
+        "departure_city": "北京",
+        "start_date": "2025-12-15",
+        "end_date": "2025-12-17",
+        "travelers": 1,
+    }
+    itinerary = {
+        "destination": "成都+都江堰+青城山",
+        "summary": "成都市区经典与熊猫、古堰水利工程、青城山幽静冬日",
+        "days": [{"title": "成都市区经典文化初探"}],
+    }
+    assert flight_destination_city(brief, {"itinerary_plan": itinerary}) == "成都"
+
+    enriched = enrich_flight_state_from_trip(
+        {
+            "travel_intent": {"wants_flights": True, "wants_hotels": True},
+            "trip_brief": brief,
+            "itinerary_plan": itinerary,
+            "history": [],
+            "user_input": "我1个人从北京出发，查机票和酒店",
+            "flight_query": {
+                "from_airport": "PEK",
+                "to_airports": ["CTU", "PZI", "XIC", "NAO"],
+                "departure_date": "2025-12-15",
+                "return_date": "2025-12-17",
+                "trip": "round_trip",
+                "passengers": 1,
+            },
+        }
+    )
+    assert enriched.get("clarification") is None
+    assert enriched["flight_query"]["to_airports"] == ["CTU", "TFU"]
+    assert "PZI" not in enriched["flight_query"]["to_airports"]
+
+
 def test_flight_horizon_boundary_inclusive_30_days():
     today = date(2026, 4, 1)
     assert settings.FLIGHT_LIVE_SEARCH_HORIZON_DAYS == 30
@@ -177,17 +243,17 @@ def test_multi_airport_city_includes_chinese_alias():
 
 
 def test_itinerary_plan_path_makes_zero_web_calls(monkeypatch):
-    from smartflight.agent.plan_trip import plan_trip_node
+    from smartflight.deprecated.agent.plan_trip import plan_trip_node
 
     def boom(*args, **kwargs):
         raise AssertionError(f"unexpected web call: {args[:1]} {kwargs}")
 
-    monkeypatch.setattr("smartflight.services.attractions.search_attractions", boom)
-    monkeypatch.setattr("smartflight.services.attractions._wikipedia_geosearch", boom)
+    monkeypatch.setattr("smartflight.deprecated.services.attractions.search_attractions", boom)
+    monkeypatch.setattr("smartflight.deprecated.services.attractions._wikipedia_geosearch", boom)
     monkeypatch.setattr("smartflight.services.geo_resolver.resolve_destination", boom)
     monkeypatch.setattr("smartflight.services.live_search.search_web", boom)
     monkeypatch.setattr(
-        "smartflight.agent.plan_trip.build_itinerary",
+        "smartflight.deprecated.agent.plan_trip.build_itinerary",
         lambda brief, attractions=None, **kwargs: {
             "destination": brief.get("destination"),
             "summary": "outline",

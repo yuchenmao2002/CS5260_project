@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from smartflight.agent.plan_trip import plan_trip_node
+from smartflight.deprecated.agent.plan_trip import plan_trip_node
 from smartflight.services.attraction_memory import build_result_set, empty_selection
 from smartflight.services.attraction_selection import (
     apply_selection_patch,

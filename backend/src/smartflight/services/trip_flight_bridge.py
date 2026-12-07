@@ -11,6 +11,74 @@ from smartflight.services.trip_discussion import find_departure_city
 
 logger = logging.getLogger(__name__)
 
+# Cap airports returned for one place so province/region LLM answers cannot
+# explode into PEK×(CTU,TFU,PZI,…) cartesian flight crawls.
+MAX_AIRPORTS_PER_PLACE = 2
+
+# Province / broad region → primary commercial hub(s) only (not every city airport).
+REGION_HUB_AIRPORTS: dict[str, list[str]] = {
+    "四川": ["CTU", "TFU"],
+    "四川省": ["CTU", "TFU"],
+    "Sichuan": ["CTU", "TFU"],
+    "浙江": ["HGH"],
+    "浙江省": ["HGH"],
+    "Zhejiang": ["HGH"],
+    "云南": ["KMG"],
+    "云南省": ["KMG"],
+    "Yunnan": ["KMG"],
+    "陕西": ["XIY"],
+    "陕西省": ["XIY"],
+    "Shaanxi": ["XIY"],
+    "湖南": ["CSX"],
+    "湖南省": ["CSX"],
+    "Hunan": ["CSX"],
+    "广西": ["KWL"],
+    "广西壮族自治区": ["KWL"],
+    "Guangxi": ["KWL"],
+    "贵州": ["KWE"],
+    "贵州省": ["KWE"],
+    "Guizhou": ["KWE"],
+    "福建": ["XMN"],
+    "福建省": ["XMN"],
+    "Fujian": ["XMN"],
+    "江西": ["KHN"],
+    "江西省": ["KHN"],
+    "Jiangxi": ["KHN"],
+    "安徽": ["HFE"],
+    "安徽省": ["HFE"],
+    "Anhui": ["HFE"],
+    "河南": ["CGO"],
+    "河南省": ["CGO"],
+    "Henan": ["CGO"],
+    "山东": ["TAO"],
+    "山东省": ["TAO"],
+    "Shandong": ["TAO"],
+    "山西": ["TYN"],
+    "山西省": ["TYN"],
+    "Shanxi": ["TYN"],
+    "河北": ["SJW"],
+    "河北省": ["SJW"],
+    "Hebei": ["SJW"],
+    "湖北": ["WUH"],
+    "湖北省": ["WUH"],
+    "Hubei": ["WUH"],
+    "江苏": ["NKG"],
+    "江苏省": ["NKG"],
+    "Jiangsu": ["NKG"],
+    "广东": ["CAN"],
+    "广东省": ["CAN"],
+    "Guangdong": ["CAN"],
+    "海南": ["SYX"],
+    "海南省": ["SYX"],
+    "Hainan": ["SYX"],
+    "西藏": ["LXA"],
+    "西藏自治区": ["LXA"],
+    "Tibet": ["LXA"],
+    "Xinjiang": ["URC"],
+    "新疆": ["URC"],
+    "新疆维吾尔自治区": ["URC"],
+}
+
 # Common cities only — a cache / fast path. Unknown places resolve via LLM.
 # Keys are matched case-insensitively; include Chinese aliases for offline lookup.
 CITY_AIRPORTS: dict[str, list[str]] = {
@@ -93,6 +161,10 @@ class CityAirports(BaseModel):
     )
 
 
+def _clip_airports(codes: list[str]) -> list[str]:
+    return list(codes)[:MAX_AIRPORTS_PER_PLACE]
+
+
 def airports_for_city(city: str | None, *, allow_llm: bool = True) -> list[str]:
     """Map a city/region name to IATA codes. Local table first, then LLM for unknowns."""
     if not city:
@@ -100,19 +172,59 @@ def airports_for_city(city: str | None, *, allow_llm: bool = True) -> list[str]:
     key = city.strip().lower()
     if not key:
         return []
-    cached = _AIRPORT_CACHE.get(key)
-    if cached is not None:
-        return list(cached)
+    # Region hubs win over any prior LLM cache (province crawls stick otherwise).
+    for name, codes in REGION_HUB_AIRPORTS.items():
+        if name.lower() == key:
+            clipped = _clip_airports(list(codes))
+            _AIRPORT_CACHE[key] = clipped
+            return list(clipped)
     for name, codes in CITY_AIRPORTS.items():
         if name.lower() == key:
-            _AIRPORT_CACHE[key] = list(codes)
-            return list(codes)
+            clipped = _clip_airports(list(codes))
+            _AIRPORT_CACHE[key] = clipped
+            return list(clipped)
+    cached = _AIRPORT_CACHE.get(key)
+    if cached is not None:
+        return _clip_airports(list(cached))
     if not allow_llm:
         return []
-    resolved = _llm_resolve_airports(city.strip())
+    resolved = _clip_airports(_llm_resolve_airports(city.strip()))
     # Cache negatives too so we do not spam the model on every turn.
     _AIRPORT_CACHE[key] = list(resolved)
     return list(resolved)
+
+
+def flight_destination_city(brief: dict | None, state: dict | None = None) -> str | None:
+    """Pick the city travelers should fly into (itinerary hub beats province label)."""
+    brief = brief or {}
+    state = state or {}
+    dest = (brief.get("destination") or brief.get("destination_label") or "").strip()
+    plan = state.get("itinerary_plan") if isinstance(state.get("itinerary_plan"), dict) else {}
+    blob_parts = [
+        str(plan.get("destination") or ""),
+        str(plan.get("summary") or ""),
+        str(plan.get("overview") or ""),
+        str(plan.get("title") or ""),
+    ]
+    for day in (plan.get("days") or [])[:4]:
+        if isinstance(day, dict):
+            blob_parts.extend(
+                [
+                    str(day.get("title") or ""),
+                    str(day.get("morning") or ""),
+                    str(day.get("afternoon") or ""),
+                ]
+            )
+    blob = "\n".join(blob_parts)
+    if blob.strip():
+        # Prefer longest known city alias that appears in the itinerary text.
+        hits = [name for name in CITY_AIRPORTS if name and name in blob]
+        if hits:
+            hub = max(hits, key=len)
+            # Prefer hub city when brief still says a province/region.
+            if hub and hub != dest:
+                return hub
+    return dest or None
 
 
 def clear_airport_cache() -> None:
@@ -137,8 +249,10 @@ def _llm_resolve_airports(city: str) -> list[str]:
                     "content": (
                         "Map a city or travel region (any language, including Chinese) "
                         "to commercial passenger airport IATA codes. "
-                        "Return the main airport(s) travelers use for that place "
-                        "(e.g. Chengdu→CTU/TFU, Bali→DPS, Kyoto→KIX). "
+                        "Return ONLY the primary hub(s) travelers fly into for that place "
+                        "(usually 1, at most 2). Examples: Chengdu→CTU/TFU, Bali→DPS, "
+                        "Kyoto→KIX, Sichuan province→CTU/TFU only — never every city "
+                        "airport in a province. "
                         "airport_codes must be real 3-letter IATA codes, primary first. "
                         "If the input is not a real place with airports, return empty "
                         "airport_codes and confidence=low. Never invent fake codes."
@@ -156,6 +270,7 @@ def _llm_resolve_airports(city: str) -> list[str]:
             code = str(raw).strip().upper()
             if re.fullmatch(r"[A-Z]{3}", code) and code not in codes:
                 codes.append(code)
+        codes = _clip_airports(codes)
         if not codes:
             return []
         if str(parsed.confidence or "").lower() == "low" and len(codes) == 0:
@@ -200,7 +315,7 @@ def enrich_flight_state_from_trip(state: dict, extracted: dict | None = None) ->
         if match:
             origin_city = match.group(1).strip().title()
 
-    dest_city = brief.get("destination")
+    dest_city = flight_destination_city(brief, state)
     from_airport = previous_query.get("from_airport")
     to_airports = list(previous_query.get("to_airports") or [])
 
@@ -220,12 +335,21 @@ def enrich_flight_state_from_trip(state: dict, extracted: dict | None = None) ->
 
     dest_codes = airports_for_city(dest_city)
     if dest_codes:
-        # Drop stale destination airports when the trip brief city changed
-        # (e.g. London LHR/LGW still present after switching to Paris).
-        if not to_airports or not set(to_airports).intersection(dest_codes):
+        dest_set = set(dest_codes)
+        # Drop stale airports when the trip city/region changed, or when a
+        # prior province crawl left extras (e.g. CTU+PZI → CTU/TFU only).
+        if (
+            not to_airports
+            or not set(to_airports).intersection(dest_set)
+            or not set(to_airports).issubset(dest_set)
+        ):
             to_airports = list(dest_codes)
+        else:
+            to_airports = _clip_airports(to_airports)
     elif not to_airports:
         to_airports = []
+    else:
+        to_airports = _clip_airports(to_airports)
 
     departure_date = brief.get("departure_date") or brief.get("start_date") or previous_query.get("departure_date")
     return_date = brief.get("return_date") or brief.get("end_date") or previous_query.get("return_date")

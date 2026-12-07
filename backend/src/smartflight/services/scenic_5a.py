@@ -224,10 +224,12 @@ def search_scenic_5a(brief: dict, *, limit: int = 20) -> list[dict]:
                 },
             }
         )
-    # Prefer local cached geo/wiki; fill remaining gaps via Wikipedia entity resolve.
+    # Prefer local geo seed. Live Wikipedia is only for small result sets (1–3 sites);
+    # province / national lists would otherwise fire dozens of sequential wiki HTTP calls.
     _apply_local_geo(cards)
-    _enrich_cards_with_wikipedia(cards)
+    _enrich_cards_with_wikipedia(cards, max_live=0 if len(cards) > 3 else 3)
     _apply_local_geo(cards)
+    _attach_search_map_fallbacks(cards)
     return cards
 
 
@@ -316,8 +318,13 @@ def _apply_local_geo(cards: list[dict]) -> None:
             card["geoStatus"] = "resolved"
 
 
-def _enrich_cards_with_wikipedia(cards: list[dict]) -> None:
-    """Fill missing wikiUrl / coordinates for local-catalog 5A cards."""
+def _enrich_cards_with_wikipedia(cards: list[dict], *, max_live: int = 3) -> None:
+    """Optionally fill missing wikiUrl / coordinates via Wikipedia.
+
+    ``max_live=0`` skips the network path entirely (province / national list queries).
+    """
+    if max_live <= 0 or not cards:
+        return
     try:
         from smartflight.services.wikipedia_entity import (
             apply_wiki_entity_to_card,
@@ -327,17 +334,43 @@ def _enrich_cards_with_wikipedia(cards: list[dict]) -> None:
         logger.warning("Wikipedia enrich unavailable", exc_info=True)
         return
 
+    live_used = 0
     for index, card in enumerate(cards):
+        if live_used >= max_live:
+            break
         if card.get("wikiUrl") and card.get("latitude") is not None and card.get("longitude") is not None:
             continue
         name = str(card.get("name") or "").strip()
         if not name:
             continue
         try:
-            match = resolve_wikipedia_entity(name, region=card.get("region"))
+            # allow_llm=False: list/detail enrich must not chain DeepSeek per scenic row.
+            match = resolve_wikipedia_entity(
+                name,
+                region=card.get("region"),
+                allow_llm=False,
+            )
             cards[index] = apply_wiki_entity_to_card(card, match)
+            live_used += 1
         except Exception:
             logger.info("Wikipedia enrich failed for %s", name, exc_info=True)
+
+
+def _attach_search_map_fallbacks(cards: list[dict]) -> None:
+    """Cheap OSM search links when coords are still missing (no Wikipedia crawl)."""
+    from urllib.parse import quote
+
+    for card in cards:
+        if card.get("mapUrl") or card.get("searchMapUrl"):
+            continue
+        if card.get("latitude") is not None and card.get("longitude") is not None:
+            continue
+        name = str(card.get("name") or "").strip()
+        if not name:
+            continue
+        card["searchMapUrl"] = f"https://www.openstreetmap.org/search?query={quote(name)}"
+        if not card.get("mapLinkKind") or card.get("mapLinkKind") == "none":
+            card["mapLinkKind"] = "place_search"
 
 
 def _outcome_card(

@@ -60,30 +60,29 @@ class FlightInformation(TypedDict):
     flights_2: Optional[list[dict[str, Any]]]
     
     
-class AgentState(TypedDict):
-    session_id: str                                # Session identifier for conversation memory
-    progress_id: Optional[str]                     # Request-scoped progress channel identifier
-    user_input: str                                # Original user input
-    user_context: dict                             # Context passed from frontend (e.g. timezone, location)
-    flight_query: Optional[FlightQuery]            # Extracted search parameters
-    clarification: Optional[Clarification]         # Follow-up question state when required search fields are missing
-    flight_preference: Optional[FlightPreference]  # Extracted user preferences
-    alert_request: Optional[dict]                  # Email alert request metadata from conversation
-    flight_choices: Optional[List[FlightInformation]]
-    error_message: Optional[str]                   # Node error message (e.g. missing origin)
-    history: Optional[List[dict]]                  # history of turns
-    travel_intent: NotRequired[Optional[dict]]     # flights / itinerary / hotels requested this conversation
-    trip_brief: NotRequired[Optional[dict]]        # agreed requirements; never stores live prices or hours
-    trip_clarification: NotRequired[Optional[dict]]
-    hotel_choices: NotRequired[Optional[List[dict]]]
-    # Response-only display cards for this turn (empty list = no cards; never means "clear memory").
-    attraction_choices: NotRequired[Optional[List[dict]]]
-    itinerary_plan: NotRequired[Optional[dict]]
-    # Durable conversation attraction memory (multi result-set).
-    attraction_result_sets: NotRequired[Optional[List[dict]]]
-    attraction_selection: NotRequired[Optional[dict]]
-    pending_clarification: NotRequired[Optional[dict]]
-    trip_brief_version: NotRequired[Optional[str]]
-    trip_task_id: NotRequired[Optional[str]]
-    # Authoritative per-turn semantic decision (Unified TurnDecision).
-    turn_decision: NotRequired[Optional[dict]]
+class AgentState(TypedDict, total=False):
+    """Lightweight ReAct state. Travel facts persist; execution intent does not."""
+
+    messages: list
+    trip_context: dict
+    user_preferences: dict
+    pending_action: Optional[dict]
+    result_store: dict
+    session_id: str
+    progress_id: Optional[str]
+    user_input: str
+    user_context: dict
+    tool_rounds: int
+    executed_calls: list
+    history_migrated: bool
+    # Read once from an older checkpoint, then ignored.
+    history: list
+    trip_brief: dict
+    error_message: Optional[str]
+    # Projection of this turn's tool payloads for the existing chat renderer.
+    flight_query: Optional[dict]
+    flight_choices: Optional[list]
+    flight_preference: Optional[dict]
+    hotel_choices: Optional[list]
+    attraction_choices: Optional[list]
+    itinerary_plan: Optional[dict]

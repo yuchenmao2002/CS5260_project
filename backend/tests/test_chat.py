@@ -8,10 +8,10 @@ from fastapi.testclient import TestClient
 from fastapi import HTTPException
 
 from smartflight.agent import agent as agent_module
-from smartflight.agent import extract_preference as extract_preference_module
-from smartflight.agent import extract_query as extract_query_module
+from smartflight.deprecated.agent import extract_preference as extract_preference_module
+from smartflight.deprecated.agent import extract_query as extract_query_module
 from smartflight.agent import filter_flights as filter_flights_module
-from smartflight.agent import guardrail as guardrail_module
+from smartflight.deprecated.agent import guardrail as guardrail_module
 from smartflight.main import app
 from smartflight.routers import chat as chat_router
 from smartflight.services import booking as booking_service
@@ -640,334 +640,41 @@ def test_run_flight_search_generates_unique_default_session_ids(monkeypatch):
     assert all(session_id.startswith("chat-") for session_id in captured_ids)
 
 
-def test_run_flight_search_fallback_clarifies_missing_core_fields(monkeypatch):
-    """Fallback parsing should ask for missing required search fields instead of defaulting them."""
+def test_graph_failure_does_not_guess_a_flight_query(monkeypatch):
+    """A failed model call must not fall back to keyword airport parsing."""
 
     def fake_invoke(input_state, config=None):
         raise RuntimeError("synthetic llm failure")
 
-    monkeypatch.setattr(nlu_service.settings, "OPENAI_API_KEY", "test-key")
     monkeypatch.setattr(nlu_service.graph, "invoke", fake_invoke)
-
-    result = nlu_service.run_flight_search("demo flight to tokyo")
-
-    assert result["error_message"] is None
-    assert result["flight_query"] is None
-    assert result["clarification"]["can_search"] is False
-    assert "origin" in result["clarification"]["needed_fields"]
-    assert "departure_date" in result["clarification"]["needed_fields"]
-    assert result["clarification"]["partial_flight_query"]["to_airports"] == ["TYO"]
+    result = nlu_service.run_flight_search("Singapore to Tokyo on June 12", session_id="no-guess")
+    assert "synthetic llm failure" in (result.get("error_message") or "")
+    assert result.get("flight_query") is None
+    assert result.get("flight_choices") is None
+    assert (result.get("result_store") or {}).get("this_turn") == {}
 
 
-def test_run_flight_search_fallback_explicit_route_excludes_origin_from_destinations(monkeypatch):
-    """Fallback parsing should keep explicit route details but still ask for missing date."""
+def test_run_flight_search_passes_only_the_new_turn(monkeypatch):
+    captured = {}
 
     def fake_invoke(input_state, config=None):
-        raise RuntimeError("synthetic llm failure")
-
-    monkeypatch.setattr(nlu_service.settings, "OPENAI_API_KEY", "test-key")
-    monkeypatch.setattr(nlu_service.graph, "invoke", fake_invoke)
-
-    result = nlu_service.run_flight_search("Singapore to Tokyo")
-
-    assert result["error_message"] is None
-    assert result["flight_query"] is None
-    assert result["clarification"]["partial_flight_query"]["from_airport"] == "SIN"
-    assert result["clarification"]["partial_flight_query"]["to_airports"] == ["TYO"]
-    assert "departure_date" in result["clarification"]["needed_fields"]
-
-
-def test_run_flight_search_fallback_same_origin_returns_validation_error(monkeypatch):
-    """Same city as origin+destination must not become a searchable query."""
-
-    def fake_invoke(input_state, config=None):
-        raise RuntimeError("synthetic llm failure")
-
-    monkeypatch.setattr(nlu_service.settings, "OPENAI_API_KEY", "test-key")
-    monkeypatch.setattr(nlu_service.graph, "invoke", fake_invoke)
-
-    result = nlu_service.run_flight_search("Flight from Singapore to Singapore")
-
-    assert result["flight_query"] is None
-    # Either an explicit same-origin error, or clarification that still needs a real destination.
-    if result.get("error_message"):
-        assert "different destination" in result["error_message"].lower()
-    else:
-        assert result["clarification"] is not None
-        assert "destination" in (result["clarification"].get("needed_fields") or [])
-        assert result["clarification"].get("can_search") is False
-
-
-def test_run_flight_search_fallback_uses_context_and_previous_state(monkeypatch):
-    """Fallback parsing should reuse prior state and user context when available."""
-
-    def fake_get_state(config):
-        assert config["configurable"]["thread_id"] == "shared-session"
-        return SimpleNamespace(
-            values={
-                "flight_query": {
-                    "to_airports": ["TYO"],
-                    "trip": "one_way",
-                    "passengers": 2,
-                    "seat_classes": "business",
-                },
-                "flight_preference": {
-                    "preferred_airlines": ["SQ"],
-                },
-            }
-        )
-
-    def fake_invoke(input_state, config=None):
-        raise RuntimeError("synthetic llm failure")
-
-    monkeypatch.setattr(nlu_service.settings, "OPENAI_API_KEY", "test-key")
-    monkeypatch.setattr(nlu_service.graph, "get_state", fake_get_state)
-    monkeypatch.setattr(nlu_service.graph, "invoke", fake_invoke)
-
-    result = nlu_service.run_flight_search(
-        "keep it direct under 500",
-        user_context={"location": "Singapore, Singapore", "timeZone": "Asia/Singapore"},
-        session_id="shared-session",
-    )
-
-    assert result["error_message"] is None
-    assert result["flight_query"] is None
-    assert result["clarification"]["partial_flight_query"]["from_airport"] == "SIN"
-    assert result["clarification"]["partial_flight_query"]["to_airports"] == ["TYO"]
-    assert result["clarification"]["partial_flight_query"]["passengers"] == 2
-    assert result["clarification"]["partial_flight_query"]["seat_classes"] == "business"
-    assert "departure_date" in result["clarification"]["needed_fields"]
-    assert result["flight_preference"]["preferred_airlines"] == ["SQ"]
-    assert result["flight_preference"]["direct_only"] is True
-    assert result["flight_preference"]["max_price"] == 500.0
-
-
-def test_run_flight_search_fallback_europe_trip_clarifies(monkeypatch):
-    """Broad holiday requests should ask for origin, date details, and duration."""
-
-    def fake_invoke(input_state, config=None):
-        raise RuntimeError("synthetic llm failure")
-
-    monkeypatch.setattr(nlu_service.settings, "OPENAI_API_KEY", "test-key")
-    monkeypatch.setattr(nlu_service.graph, "invoke", fake_invoke)
-
-    result = nlu_service.run_flight_search("I want to go to Europe in June for a few days, not too expensive.")
-
-    assert result["error_message"] is None
-    assert result["flight_query"] is None
-    clarification = result["clarification"]
-    assert clarification["can_search"] is False
-    assert "origin" in clarification["needed_fields"]
-    assert "destination_choice" not in clarification["needed_fields"]
-    assert "departure_date" in clarification["needed_fields"]
-    assert "return_date_or_duration" in clarification["needed_fields"]
-    assert clarification["partial_flight_query"]["destination_scope"] == "Europe"
-    assert clarification["partial_flight_query"]["to_airports"] == ["LON", "PAR", "ROM", "AMS", "BCN"]
-
-
-def test_run_flight_search_fallback_tokyo_with_context_asks_for_date(monkeypatch):
-    """Reliable location context can fill origin, but missing dates still require clarification."""
-
-    def fake_invoke(input_state, config=None):
-        raise RuntimeError("synthetic llm failure")
-
-    monkeypatch.setattr(nlu_service.settings, "OPENAI_API_KEY", "test-key")
-    monkeypatch.setattr(nlu_service.graph, "invoke", fake_invoke)
-
-    result = nlu_service.run_flight_search(
-        "I want to go to Tokyo",
-        user_context={"location": "Singapore, Singapore", "timeZone": "Asia/Singapore"},
-    )
-
-    assert result["error_message"] is None
-    assert result["flight_query"] is None
-    assert result["clarification"]["partial_flight_query"]["from_airport"] == "SIN"
-    assert result["clarification"]["partial_flight_query"]["to_airports"] == ["TYO"]
-    assert result["clarification"]["needed_fields"] == ["departure_date"]
-
-
-def test_run_flight_search_fallback_june_tokyo_without_context_asks_for_origin(monkeypatch):
-    """A month-only date is incomplete and should not cause a SIN default."""
-
-    def fake_invoke(input_state, config=None):
-        raise RuntimeError("synthetic llm failure")
-
-    monkeypatch.setattr(nlu_service.settings, "OPENAI_API_KEY", "test-key")
-    monkeypatch.setattr(nlu_service.graph, "invoke", fake_invoke)
-
-    result = nlu_service.run_flight_search("June to Tokyo")
-
-    assert result["error_message"] is None
-    assert result["flight_query"] is None
-    assert "origin" in result["clarification"]["needed_fields"]
-    assert "departure_date" in result["clarification"]["needed_fields"]
-    assert "from_airport" not in result["clarification"]["partial_flight_query"]
-
-
-def test_run_flight_search_fallback_one_way_does_not_ask_return(monkeypatch):
-    """One-way flight language should not require a return date."""
-
-    def fake_invoke(input_state, config=None):
-        raise RuntimeError("synthetic llm failure")
-
-    monkeypatch.setattr(nlu_service.settings, "OPENAI_API_KEY", "test-key")
-    monkeypatch.setattr(nlu_service.graph, "invoke", fake_invoke)
-
-    result = nlu_service.run_flight_search(
-        "one way from Singapore to Tokyo June 12",
-        session_id="one-way-session",
-    )
-
-    assert result["error_message"] is None
-    assert result["flight_query"]["from_airport"] == "SIN"
-    assert result["flight_query"]["to_airports"] == ["TYO"]
-    assert result["flight_query"]["departure_date"] == "2026-06-12"
-    assert result["flight_query"]["return_date"] is None
-
-
-def test_run_flight_search_fallback_completes_previous_clarification(monkeypatch):
-    """A short follow-up should merge with pending clarification partial query."""
-
-    def fake_get_state(config):
-        return SimpleNamespace(
-            values={
-                "clarification": {
-                    "needed_fields": ["origin", "departure_date", "return_date_or_duration"],
-                    "question": (
-                        "Sure, I need to confirm where you will depart from, "
-                        "roughly when you want to depart, how many days you will stay or when you will return."
-                    ),
-                    "partial_flight_query": {
-                        "destination_scope": "Europe",
-                        "to_airports": ["LON"],
-                        "trip": "round_trip",
-                        "passengers": 1,
-                        "seat_classes": "economy",
-                    },
-                    "can_search": False,
-                }
-            }
-        )
-
-    def fake_invoke(input_state, config=None):
-        raise RuntimeError("synthetic llm failure")
-
-    monkeypatch.setattr(nlu_service.settings, "OPENAI_API_KEY", "test-key")
-    monkeypatch.setattr(nlu_service.graph, "get_state", fake_get_state)
-    monkeypatch.setattr(nlu_service.graph, "invoke", fake_invoke)
-
-    result = nlu_service.run_flight_search("From Singapore, June 12 to 18", session_id="clarify-session")
-
-    assert result["error_message"] is None
-    assert result["clarification"] is None
-    assert result["flight_query"]["from_airport"] == "SIN"
-    assert result["flight_query"]["to_airports"] == ["LON"]
-    assert result["flight_query"]["departure_date"] == "2026-06-12"
-    assert result["flight_query"]["return_date"] == "2026-06-18"
-
-
-def test_run_flight_search_fallback_persists_clarification_for_followup(monkeypatch):
-    """Fallback clarification state should be available to the next same-session turn."""
-
-    monkeypatch.setattr(nlu_service.settings, "OPENAI_API_KEY", None)
-    monkeypatch.setattr(nlu_service.settings, "DEEPSEEK_API_KEY", None)
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
-
-    session_id = "fallback-memory-session"
-    first = nlu_service.run_flight_search("I want to go to Tokyo", session_id=session_id)
-    second = nlu_service.run_flight_search("From Singapore, June 12", session_id=session_id)
-
-    assert first["error_message"] is None
-    assert first["flight_query"] is None
-    assert first["clarification"]["partial_flight_query"]["to_airports"] == ["TYO"]
-    assert second["error_message"] is None
-    assert second["clarification"] is None
-    assert second["flight_query"]["from_airport"] == "SIN"
-    assert second["flight_query"]["to_airports"] == ["TYO"]
-    assert second["flight_query"]["departure_date"] == "2026-06-12"
-
-
-def test_run_flight_search_seeds_graph_with_checkpointed_memory(monkeypatch):
-    """Successful graph invocations should receive prior query and preference state."""
-
-    previous_state = {
-        "flight_query": {
-            "from_airport": "SIN",
-            "to_airports": ["TYO"],
-            "trip": "one_way",
-            "departure_date": "2026-05-01",
-            "return_date": None,
-            "seat_classes": "economy",
-            "passengers": 1,
-            "is_multi_destination": False,
-            "description_of_recommendation": None,
-        },
-        "flight_preference": {
-            "preferred_airlines": ["SQ"],
-            "direct_only": True,
-        },
-        "flight_choices": [{"to_airport": "TYO"}],
-        "error_message": "old error",
-    }
-
-    captured_input_state: dict | None = None
-
-    def fake_get_state(config):
-        assert config["configurable"]["thread_id"] == "memory-session"
-        return SimpleNamespace(values=previous_state)
-
-    def fake_invoke(input_state, config=None):
-        nonlocal captured_input_state
-        captured_input_state = input_state
+        captured["input"] = input_state
+        captured["thread"] = config["configurable"]["thread_id"]
         return {
             "user_input": input_state["user_input"],
-            "flight_query": input_state["flight_query"],
-            "flight_preference": input_state["flight_preference"],
-            "error_message": input_state["error_message"],
-            "flight_choices": input_state["flight_choices"],
+            "messages": [{"role": "assistant", "content": "ok"}],
+            "result_store": {"this_turn": {}},
+            "flight_query": None,
+            "error_message": None,
         }
 
-    monkeypatch.setattr(nlu_service.settings, "OPENAI_API_KEY", "test-key")
-    monkeypatch.setattr(nlu_service.graph, "get_state", fake_get_state)
     monkeypatch.setattr(nlu_service.graph, "invoke", fake_invoke)
-
-    result = nlu_service.run_flight_search(
-        "also keep it under 500",
-        user_context={"location": "Singapore, Singapore"},
-        session_id="memory-session",
-        progress_id="progress-1",
-    )
-
-    assert captured_input_state is not None
-    assert captured_input_state["flight_query"] == previous_state["flight_query"]
-    assert captured_input_state["flight_preference"] == previous_state["flight_preference"]
-    assert captured_input_state["flight_choices"] is None
-    assert captured_input_state["error_message"] is None
-    assert result["flight_query"] == previous_state["flight_query"]
-    assert result["flight_preference"] == previous_state["flight_preference"]
-
-
-def test_run_flight_search_fallback_survives_state_lookup_failure(monkeypatch):
-    """Fallback should still work when previous-state lookup fails."""
-
-    def fake_get_state(config):
-        raise RuntimeError("state lookup failed")
-
-    def fake_invoke(input_state, config=None):
-        raise RuntimeError("synthetic llm failure")
-
-    monkeypatch.setattr(nlu_service.settings, "OPENAI_API_KEY", "test-key")
-    monkeypatch.setattr(nlu_service.graph, "get_state", fake_get_state)
-    monkeypatch.setattr(nlu_service.graph, "invoke", fake_invoke)
-
-    result = nlu_service.run_flight_search("Singapore to Tokyo", session_id="state-failure-session")
-
+    result = nlu_service.run_flight_search("hello", session_id="memory-session", progress_id="progress-1")
+    assert captured["thread"] == "memory-session"
+    assert captured["input"]["user_input"] == "hello"
+    assert captured["input"]["progress_id"] == "progress-1"
+    assert "flight_query" not in captured["input"]
     assert result["error_message"] is None
-    assert result["flight_query"] is None
-    assert result["clarification"]["partial_flight_query"]["from_airport"] == "SIN"
-    assert result["clarification"]["partial_flight_query"]["to_airports"] == ["TYO"]
-    assert "departure_date" in result["clarification"]["needed_fields"]
 
 
 def test_chat_demo_uses_fallback_query_without_short_circuit(monkeypatch):

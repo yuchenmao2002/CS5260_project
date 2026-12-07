@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from smartflight.agent.plan_trip import plan_trip_node
+from smartflight.deprecated.agent.plan_trip import plan_trip_node
 from smartflight.services.attraction_memory import build_result_set, empty_selection
 from smartflight.services.attraction_selection import (
     SelectionPatch,
@@ -11,7 +11,7 @@ from smartflight.services.attraction_selection import (
     match_entities_from_user_text,
 )
 from smartflight.services.entity_bind import bind_entities_from_text
-from smartflight.services.itinerary_validate import validate_itinerary
+from smartflight.deprecated.services.itinerary_validate import validate_itinerary
 from smartflight.services.pending_clarification import is_open, make_pending
 
 
