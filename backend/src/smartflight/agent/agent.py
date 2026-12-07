@@ -26,9 +26,16 @@ _SYSTEM = """You are SmartFlight, a travel assistant for itineraries, flights, h
 Use the conversation, persisted trip facts, and tool results. Reply in the user's language.
 The time_context block is the authoritative current clock for this turn. Use it for every relative date.
 Never invent a year or calendar date from memory. Never treat saved trip dates or tool quote timestamps as "today".
-When the user gives a relative time (weekday, tomorrow, next week, next month, postpone by N days), fill the structured *_when fields and duration_days / duration_nights. Let the server compute YYYY-MM-DD.
-Use absolute YYYY-MM-DD fields only when the user named a calendar date, or after a previous tool already resolved that date.
-Anchor relative expressions to today unless the user is clearly referring to the saved trip or a prior result; then set relative_to_existing_date.
+Canonical trip time is start_date plus duration_days. duration_days is inclusive of the departure day and the last day.
+Default return/checkout is start_date + duration_days - 1. Default hotel nights are duration_days - 1. Do not confuse play days with nights.
+Do not store return_date, end_date, departure_date, check_in, check_out, or days as the source of truth.
+When the user gives a relative time, fill start_when / departure_when / check_in_when and duration_days or duration_nights. Let the server compute calendar dates.
+If the user names an end date, keep start_date and set duration_days from that inclusive span.
+Postpone or bring forward only changes start_date; lengthen or shorten only changes duration_days. A one-month postpone uses calendar month math, not +30 days.
+Tool calls may use explicit query dates for this search only. Those temporary dates must leave update_trip false so they do not overwrite the saved trip.
+Use the full conversation to decide whether origin, dates, travelers, and other facts still apply. A new destination alone does not clear other trip facts.
+If the departure city is unknown from the conversation, ask for it. Do not invent an origin.
+Use absolute YYYY-MM-DD only when the user named a calendar date, or after a tool already resolved that date.
 If two readings would change the query and you cannot tell which one, ask a short clarification instead of calling the tool.
 Call a tool only when the latest user message asks for that task or a refresh of it.
 plan_itinerary does not search flights or hotels.
@@ -43,7 +50,7 @@ After tool results, summarize them for the user. Call another tool only when a t
 Set update_trip only when the user is stating their actual trip. A comparison or hypothetical must leave it false.
 Set save_preference only when the user explicitly states a lasting preference.
 If the user only changes the trip or a lasting preference and does not ask for a search or a plan, call record_trip. Do not call a search or planning tool for that.
-Persisted trip facts are context, not an order to re-run tools. The next search inherits them when an argument is omitted.
+Persisted trip facts are context, not an order to re-run tools. The next search may inherit omitted arguments from them.
 """
 
 
@@ -101,10 +108,13 @@ def _append_user(messages: list, user_input: str) -> list:
     return messages
 
 
-def _context_block(state: dict, context: dict, preferences: dict) -> str:
+def _context_block(state: dict, context: dict, preferences: dict, overrides: dict | None = None) -> str:
     store = state.get("result_store") if isinstance(state.get("result_store"), dict) else {}
     known = [key for key in ("flights", "hotels", "itinerary", "attractions") if store.get(key)]
     time_context = state.get("time_context") if isinstance(state.get("time_context"), dict) else {}
+    overrides = overrides if isinstance(overrides, dict) else (
+        state.get("preference_overrides") if isinstance(state.get("preference_overrides"), dict) else {}
+    )
     return (
         "time_context="
         + json.dumps(time_context, ensure_ascii=False, default=str)
@@ -112,6 +122,12 @@ def _context_block(state: dict, context: dict, preferences: dict) -> str:
         + json.dumps(context, ensure_ascii=False, default=str)
         + "\nuser_preferences="
         + json.dumps(preferences, ensure_ascii=False, default=str)
+        + "\npreference_overrides="
+        + json.dumps(overrides, ensure_ascii=False, default=str)
+        + "\nPreference layers: tool args > preference_overrides > user_preferences. "
+        "home_city is the durable home departure city; origin in trip_context is this trip. "
+        "Temporary star/budget/stop changes belong in tool args (and then overrides), not the durable archive. "
+        "save_preference only for an explicit lasting preference; UserPanel is the durable archive UI."
         + "\nstored_result_kinds="
         + json.dumps(known, ensure_ascii=False)
         + "\nweekday_index: 0=Monday .. 6=Sunday"
@@ -190,16 +206,20 @@ def _llm_messages(state: dict, messages: list, context: dict, preferences: dict)
         trimmed.append(item)
     time_context = state.get("time_context") if isinstance(state.get("time_context"), dict) else {}
     with_reminder = _messages_with_reminder(trimmed, time_context, state)
+    overrides = state.get("preference_overrides") if isinstance(state.get("preference_overrides"), dict) else {}
     return [
         {"role": "system", "content": _SYSTEM},
-        {"role": "system", "content": _context_block(state, context, preferences)},
+        {"role": "system", "content": _context_block(state, context, preferences, overrides)},
         *with_reminder,
     ]
 
 
 def reason_node(state: AgentState) -> dict:
     raise_if_progress_cancelled(state.get("progress_id"))
+    from smartflight.services.preferences import ensure_preference_state
+
     messages, context, preferences, imported_history = _migrate(state)
+    preferences, overrides = ensure_preference_state({**state, "user_preferences": preferences})
     followup = bool(messages) and messages[-1].get("role") == "tool"
     if followup:
         rounds = int(state.get("tool_rounds") or 0)
@@ -217,6 +237,7 @@ def reason_node(state: AgentState) -> dict:
         "messages": messages,
         "trip_context": context,
         "user_preferences": preferences,
+        "preference_overrides": overrides,
         "time_context": time_context,
         "tool_rounds": rounds,
         "history_migrated": True if imported_history or state.get("messages") or state.get("history_migrated") else False,
@@ -356,6 +377,7 @@ def tools_node(state: AgentState) -> dict:
     results = execute_tool_calls(calls, dict(state))
     context = dict(state.get("trip_context") or {})
     preferences = dict(state.get("user_preferences") or {})
+    overrides = dict(state.get("preference_overrides") or {})
     store = dict(state.get("result_store") or {})
     this_turn = dict(store.get("this_turn") or {})
     executed = list(state.get("executed_calls") or [])
@@ -373,13 +395,22 @@ def tools_node(state: AgentState) -> dict:
         arguments = call.get("arguments") if isinstance(call.get("arguments"), dict) else {}
         # Request order, not completion order. Flags come from this call, not from defaults.
         if arguments.get("update_trip") is True:
-            for key, value in (result.get("trip_context_patch") or {}).items():
-                if value not in (None, ""):
-                    context[key] = value
+            from smartflight.agent.react_tools import apply_trip_context_patch
+
+            context = apply_trip_context_patch(context, result.get("trip_context_patch") or {})
+        # Temporary trip-task preference overlays (stars/budget/stops) survive later date-only edits.
+        for key, value in (result.get("preference_override_patch") or {}).items():
+            overrides[key] = value
         if arguments.get("save_preference") is True:
             for key, value in (result.get("preference_patch") or {}).items():
                 if value not in (None, ""):
                     preferences[key] = value
+                    overrides.pop(key, None)
+            if "direct_only" in (result.get("preference_patch") or {}):
+                if result["preference_patch"].get("direct_only") is True:
+                    preferences["max_stops"] = 0
+                overrides.pop("max_stops", None)
+                overrides.pop("direct_only", None)
         tool = result.get("tool")
         record = {
             "id": call.get("id"),
@@ -433,6 +464,7 @@ def tools_node(state: AgentState) -> dict:
         "messages": messages,
         "trip_context": context,
         "user_preferences": preferences,
+        "preference_overrides": overrides,
         "result_store": store,
         "pending_action": None,
         "executed_calls": executed,

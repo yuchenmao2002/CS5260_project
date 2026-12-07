@@ -267,22 +267,35 @@ def resolve_temporal(
 
     if day_of_month is not None or month is not None or year is not None or month_offset is not None:
         base = anchor
-        if month_offset is not None:
-            base = _add_months(date(base.year, base.month, 1), int(month_offset))
-        target_year = int(year) if year is not None else base.year
-        target_month = int(month) if month is not None else base.month
-        target_day = int(day_of_month) if day_of_month is not None else min(base.day, calendar.monthrange(target_year, target_month)[1])
-        last_day = calendar.monthrange(target_year, target_month)[1]
-        if target_day < 1 or target_day > last_day:
-            return ResolveResult(error="invalid_date")
-        resolved = date(target_year, target_month, target_day)
-        # Unspecified year that already passed this calendar year → next year.
-        if year is None and month is not None and resolved < today and month_offset is None:
-            resolved = date(
-                target_year + 1,
-                target_month,
-                min(target_day, calendar.monthrange(target_year + 1, target_month)[1]),
+        # Pure month shift (postpone by N months): keep the same day-of-month.
+        if (
+            month_offset is not None
+            and day_of_month is None
+            and month is None
+            and year is None
+        ):
+            resolved = _add_months(base, int(month_offset))
+        else:
+            if month_offset is not None:
+                base = _add_months(date(base.year, base.month, 1), int(month_offset))
+            target_year = int(year) if year is not None else base.year
+            target_month = int(month) if month is not None else base.month
+            target_day = (
+                int(day_of_month)
+                if day_of_month is not None
+                else min(base.day, calendar.monthrange(target_year, target_month)[1])
             )
+            last_day = calendar.monthrange(target_year, target_month)[1]
+            if target_day < 1 or target_day > last_day:
+                return ResolveResult(error="invalid_date")
+            resolved = date(target_year, target_month, target_day)
+            # Unspecified year that already passed this calendar year → next year.
+            if year is None and month is not None and resolved < today and month_offset is None:
+                resolved = date(
+                    target_year + 1,
+                    target_month,
+                    min(target_day, calendar.monthrange(target_year + 1, target_month)[1]),
+                )
     elif payload.get("weekday") is not None:
         target = int(payload["weekday"])
         if target < 0 or target > 6:
@@ -453,12 +466,20 @@ def resolve_date_pair(
                 ),
             )
 
-    horizon = (
-        flight_horizon_days
-        if flight_horizon_days is not None
-        else int(getattr(settings, "FLIGHT_LIVE_SEARCH_HORIZON_DAYS", 30))
-    )
-    if role == "flight" and (start_res.date - parse_iso_date(time_context["current_date"])).days > horizon:
+    # Mock quotes are not gated by the live-search collection window.
+    if flight_horizon_days is None and getattr(settings, "QUOTE_PROVIDER", "mock") == "mock":
+        horizon = None
+    else:
+        horizon = (
+            flight_horizon_days
+            if flight_horizon_days is not None
+            else int(getattr(settings, "FLIGHT_LIVE_SEARCH_HORIZON_DAYS", 30))
+        )
+    if (
+        role == "flight"
+        and horizon is not None
+        and (start_res.date - parse_iso_date(time_context["current_date"])).days > horizon
+    ):
         return DatePairResult(
             start=start_res.date,
             end=end,

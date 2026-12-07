@@ -169,3 +169,79 @@ def test_mock_hotels_follow_the_query_and_filter_keeps_mock_prices(monkeypatch):
     assert formatted["quoteStatus"] == "mock"
     assert formatted["dataMode"] == "mock"
     assert formatted["price"] == ranked["flight_choices"][0]["price"]
+
+
+def test_mock_candidates_are_distinguishable_for_pref_filters(monkeypatch):
+    from smartflight.agent.filter_flights import filter_flights_node
+    from smartflight.agent.search_flights import search_flights_node
+    from smartflight.services.hotel_search import search_hotels
+
+    monkeypatch.setattr(settings, "QUOTE_PROVIDER", "mock")
+    monkeypatch.setattr(settings, "QUOTE_MOCK_SEED", 0)
+    monkeypatch.setattr(settings, "QUOTE_MOCK_SCENARIO", "success")
+    stay = _soon()
+    leave = (date.today() + timedelta(days=12)).isoformat()
+    hotels = search_hotels(
+        {
+            "destination": "Beijing",
+            "start_date": stay,
+            "end_date": leave,
+            "check_in": stay,
+            "check_out": leave,
+            "travelers": 1,
+            "language": "zh",
+        }
+    )
+    assert len(hotels) >= 4
+    assert {h.get("currency") for h in hotels} == {"CNY"}
+    stars = {float(h["stars"]) for h in hotels if h.get("stars") is not None}
+    assert 5.0 in stars and 4.0 in stars and 3.0 in stars
+    prices = [float(h["pricePerNight"]) for h in hotels if h.get("pricePerNight") is not None]
+    assert any(p <= 900 for p in prices) and any(p > 900 for p in prices)
+    assert any(p <= 500 for p in prices)
+    assert any(float(h.get("guestRating") or 0) >= 5 and float(h.get("stars") or 0) < 5 for h in hotels)
+
+    searched = search_flights_node(_flight_state())
+    choices = searched["flight_choices"]
+    assert len(choices) >= 3
+    stop_counts = sorted(
+        max(0, len(item.get("flights") or []) - 1) for item in choices
+    )
+    assert stop_counts == [0, 1, 2]
+    direct_only = filter_flights_node(
+        {
+            "flight_choices": choices,
+            "flight_query": _flight_state()["flight_query"],
+            "flight_preference": {"direct_only": True},
+        }
+    )["flight_choices"]
+    assert direct_only and all(max(0, len(c.get("flights") or []) - 1) == 0 for c in direct_only)
+    one_stop = filter_flights_node(
+        {
+            "flight_choices": choices,
+            "flight_query": _flight_state()["flight_query"],
+            "flight_preference": {"max_stops": 1},
+        }
+    )["flight_choices"]
+    assert one_stop and all(max(0, len(c.get("flights") or []) - 1) <= 1 for c in one_stop)
+
+
+def test_mock_provider_ignores_live_flight_horizon(monkeypatch):
+    from smartflight.agent.search_flights import search_flights_node, within_live_flight_horizon
+    from smartflight.services.temporal import resolve_date_pair
+
+    monkeypatch.setattr(settings, "QUOTE_PROVIDER", "mock")
+    far = (date.today() + timedelta(days=120)).isoformat()
+    assert within_live_flight_horizon(far, today=date.today())
+    result = search_flights_node(_flight_state(when=far))
+    assert result["flight_choices"]
+    assert all(card.get("quoteStatus") == "mock" for card in result["flight_choices"])
+    assert all((card.get("flights") or []) for card in result["flight_choices"])
+
+    pair = resolve_date_pair(
+        start_absolute=far,
+        time_context={"current_date": date.today().isoformat(), "timezone": "Asia/Singapore"},
+        role="flight",
+    )
+    assert pair.error is None
+    assert not pair.needs_clarification

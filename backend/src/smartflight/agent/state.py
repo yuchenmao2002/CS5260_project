@@ -66,6 +66,8 @@ class AgentState(TypedDict, total=False):
     messages: list
     trip_context: dict
     user_preferences: dict
+    # Temporary trip-task preference overlays (stars/budget/stops). Not the durable archive.
+    preference_overrides: dict
     pending_action: Optional[dict]
     result_store: dict
     session_id: str

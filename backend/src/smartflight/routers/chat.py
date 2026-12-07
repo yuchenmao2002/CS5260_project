@@ -204,12 +204,12 @@ class HotelStay(BaseModel):
     stars: float | None = None
     starsSource: str | None = None
     guestRating: float | None = None
-    bookingUrl: str
+    bookingUrl: str | None = None
     googleHotelsUrl: str | None = None
     bookingComUrl: str | None = None
     sourceUrl: str | None = None
     summary: str | None = None
-    searchedAt: str
+    searchedAt: str | None = None
     quoteStatus: str | None = None
     priceSource: str | None = None
     dataMode: str | None = None
@@ -593,7 +593,20 @@ def _hotel_payload(item: dict) -> HotelStay:
         "checkOut",
         "travelers",
     }
-    return HotelStay(**{k: item.get(k) for k in allowed if k in item or k in {"id", "name", "bookingUrl", "searchedAt"}})
+    payload = {k: item.get(k) for k in allowed if k in item or k in {"id", "name"}}
+    # Required display fields: never pass explicit nulls that break response validation.
+    if not payload.get("bookingUrl"):
+        payload["bookingUrl"] = (
+            item.get("googleHotelsUrl")
+            or item.get("bookingComUrl")
+            or item.get("sourceUrl")
+            or ""
+        )
+    if not payload.get("searchedAt"):
+        from datetime import datetime, timezone
+
+        payload["searchedAt"] = datetime.now(timezone.utc).isoformat()
+    return HotelStay(**payload)
 
 
 def _attraction_payload(item: dict) -> dict:

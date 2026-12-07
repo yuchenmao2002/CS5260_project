@@ -1,0 +1,548 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8"/><meta content="width=device-width,initial-scale=1" name="viewport"/><title>CS5260 去重测试集 · 23个业务用例</title><style>
+:root{color-scheme:light}*{box-sizing:border-box}body{margin:0;background:#f2f5fa;color:#172437;font:16px/1.7 system-ui,"Microsoft YaHei",sans-serif}main{max-width:1180px;margin:auto;padding:36px 24px}h1{font-size:32px;line-height:1.3}h2{margin-top:36px}h3{margin-top:0}p{margin:12px 0}a{color:#185bb1}header,.panel,article{background:white;border:1px solid #dae2ee;border-radius:14px;padding:24px;margin:18px 0}header{border-top:6px solid #235fbb}.lead{font-size:21px;font-weight:650}.muted{color:#53647a}.compare{display:grid;grid-template-columns:1fr 1fr;gap:24px}.compare section{min-width:0}.badge{display:inline-block;border-radius:16px;padding:2px 10px;font-size:13px;white-space:nowrap}.pass{background:#dcf3e5;color:#17613a}.partial{background:#fff0c7;color:#755315}.fail{background:#ffe1e1;color:#9d2525}table{border-collapse:collapse;width:100%;background:white}th,td{text-align:left;border-bottom:1px solid #dde5ef;padding:12px}th{font-weight:600}thead{background:#e9eff8}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.8 system-ui;background:#f5f7fb;padding:18px;border-radius:8px}summary{cursor:pointer;color:#185bb1}article{scroll-margin-top:20px}code{background:#eef2f7;padding:1px 4px}li{margin:8px 0}@media(max-width:760px){.compare{grid-template-columns:1fr}main{padding:15px}h1{font-size:26px}th,td{padding:8px}}@media print{body{background:white}main{padding:0}article{break-inside:avoid}details{display:block}}
+.metrics{display:flex;flex-wrap:wrap;gap:16px}.metric{flex:1;min-width:140px;background:#f5f7fb;padding:18px;border-radius:10px}.metric b{display:block;font-size:32px}.actual{border-left:4px solid #2b6ac5;padding-left:15px}td{vertical-align:top}nav{display:flex;gap:20px;flex-wrap:wrap}.scroll{overflow:auto}details p{margin:12px 0}h4{margin:16px 0 6px}.priority{font-weight:700;color:#8d2525}th:first-child{min-width:150px}
+.stats{grid-template-columns:repeat(4,1fr)}.verdict{color:#175b75;background:#e9f9fa}nav{max-height:80vh}@media(max-width:600px){.stats{grid-template-columns:repeat(2,1fr)}}
+</style></head><body><main><header><div class="eyebrow">CS5260_PROJECT / TEST DEFINITIONS</div><h1>点对点测试集 · 去重版</h1><p>2026-12-07 · 已测业务方面 + 跨用户隔离 + 完整个人偏好</p><div class="verdict">本轮23项已执行 · 整项未执行0项 · 9通过 / 6部分通过 / 8失败</div></header>
+<div class="toolbar"><span><a href="../../deployment/CS5260-点对点测试报告-2026-12-07.html">打开最新专项报告</a><br/>只保留确认范围；旧副本归档，不把换城市和措辞当新用例。<br/>本页已同步CS本轮实测状态；分支覆盖限制见最新专项报告。</span><button onclick="window.print()" type="button">打印 / 保存 PDF</button></div>
+<section aria-label="用例结构" class="stats"><div class="stat"><strong>23</strong><span>用例总数</span></div><div class="stat"><strong>13</strong><span>业务主线</span></div><div class="stat"><strong>3</strong><span>跨用户隔离</span></div><div class="stat"><strong>7</strong><span>个人偏好流程</span></div></section>
+<div class="layout"><nav aria-label="用例目录"><h2>目录与执行顺序</h2><div class="toc">
+<ul>
+<li><a href="#agent">旅行 Agent 点对点测试集（去重版）</a><ul>
+<li><a href="#_1">本次确定的范围</a></li>
+<li><a href="#_2">执行约定</a></li>
+<li><a href="#_3">用例索引</a></li>
+<li><a href="#c01">C01 上海三轮承接与抵达时限</a></li>
+<li><a href="#c02">C02 太原三日游与出发时限</a></li>
+<li><a href="#c03">C03 最终行程表与刷新展示</a></li>
+<li><a href="#c04">C04 酒店条件逐轮补齐</a></li>
+<li><a href="#c05">C05 航班方向反转与恢复</a></li>
+<li><a href="#c06">C06 综合行程与适用的景点工具</a></li>
+<li><a href="#c07">C07 只查官方景点的范围控制</a></li>
+<li><a href="#c08">C08 缺少目的地时补问</a></li>
+<li><a href="#c09">C09 歧义改期与明确后的执行</a></li>
+<li><a href="#c10">C10 新对话隔离并保留个人档案</a></li>
+<li><a href="#c11">C11 空白输入不创建任务</a></li>
+<li><a href="#c12">C12 非法酒店日期及时纠正</a></li>
+<li><a href="#c13">C13 仅规划路线与旅行兴趣生效</a></li>
+<li><a href="#i01">I01 切换用户与引用结果的隔离</a></li>
+<li><a href="#i02">I02 请求进行中切换用户</a></li>
+<li><a href="#i03">I03 两个标签页身份隔离</a></li>
+<li><a href="#p01">P01 新建用户的有效输入、取消和重名保护</a></li>
+<li><a href="#p02">P02 偏好保存、刷新与恢复使用</a></li>
+<li><a href="#p03">P03 偏好编辑取消、清空与预算校验</a></li>
+<li><a href="#p04">P04 删除用户的取消与确认</a></li>
+<li><a href="#p05">P05 酒店默认偏好、临时覆盖与恢复</a></li>
+<li><a href="#p06">P06 航班默认偏好、临时覆盖与恢复</a></li>
+<li><a href="#p07">P07 偏好启用开关与跨轮持续生效</a></li>
+<li><a href="#_4">唯一执行清单</a></li>
+<li><a href="#_5">执行结果填写模板</a></li>
+</ul>
+</li>
+</ul>
+</div>
+</nav><article><h1 id="agent">旅行 Agent 点对点测试集（去重版）</h1>
+<p>版本：2026-12-07 · 当前唯一执行清单 · <strong>测试定义与CS本轮实测状态</strong></p>
+<h2 id="_1">本次确定的范围</h2>
+<p>只保留已经测过的业务方面，并新增用户明确要求的 <strong>跨用户隔离、完整个人偏好流程</strong>。共23个用例：13个业务主线、3个跨用户隔离、7个个人偏好。部分用例有必要的独立分支，必须分别记录；合并编号不等于已经减少所有分支的执行量。</p>
+<p>不新增MySQL专项、后端重启恢复、报价每次加1、随机接口故障、FSM/Extractor内部实现等测试。原来已经测过的页面刷新检查保留在C03；不扩展成重启或数据库专项。</p>
+<p><strong>2026-12-07本轮已执行23项，整项未执行0项：通过9、部分通过6、失败8。</strong> 状态对应CS5260接入独立mock后的真实页面实测，不沿用旧70题的统计。样本不足的边界仍未验证，不计为通过。</p>
+<p><a href="../../deployment/CS5260-点对点测试报告-2026-12-07.html">打开CS5260最新专项报告</a>。本页保留原始测试输入与预期；下面的状态是本轮执行结果，旧用例已删除，不再保留并行执行清单。</p>
+<h2 id="_2">执行约定</h2>
+<ol>
+<li>使用独立测试入口、临时用户和隔离测试数据；不要操作真实用户，也不要重启用户正在使用的服务。记录仓库、提交、入口、模型、供应商模式与执行时间。本轮CS隔离实测入口为8004，8002属于早期原供应商版本。</li>
+<li>用真实模型从React页面输入；等当前轮最终输出再继续。后端接口检查用于核对本轮查询条件与返回结果，不能代替页面操作。未验证数据库链路时，不宣称完整MySQL端到端通过。</li>
+<li>日常供应商应稳定，不随机报错、不专门制造故障。本轮CS已接入独立供应商8021，使用v1/success/fixed；若所需候选/报价不足，相关断言记阻塞或部分通过，不能用“没有数据”凑成功，本轮未补充这些缺失候选，须在报告中标明覆盖不足。</li>
+<li>测试甲：北京出发、五星、每晚900元人民币、只直飞、历史文化、轻松节奏。测试乙：上海出发、四星、每晚500元人民币，中转不限。测试丙：仅供建档、编辑与删除，使用本轮唯一前缀。用例之间恢复档案基准，避免互相污染；P04安排在所有需要丙的用例之后。</li>
+<li>相对日期例子的参考基准为2026-12-07（Asia/Singapore）：明天12月8日、周三12月9日、周四12月10日、周五12月11日。实际执行必须记录用户时区与当天日期，并用当天日历验证；换日后不得硬套这些示例日期。如果“三日游”与日期间隔冲突，应澄清。不要修改机器系统时钟或通过手工补日期掩盖失败。</li>
+<li>普通用例各自新对话；C03复用C01/C02结果；身份和并发用例按题内步骤操作。固定的是测试输入与可检查结果，<strong>不规定Agent先机票后酒店等工具顺序</strong>。</li>
+<li>酒店筛选需有可区分的正常候选：五星≤900、超900、四星≤500、评分5但非五星；航班筛选需有直飞、一次和两次中转。缺少区分性数据不能证明过滤正确。不能拿页面历史卡片当当前轮结果。</li>
+<li>每条预期分别记录通过/失败/部分通过/阻塞/未触发/不支持/待执行；仅所有必测分支满足才记整题通过。保留首轮偏差、追加澄清次数、当前轮截图或原文、可核实的查询参数与结果。无需凭空增加单元测试。</li>
+<li>不下单、不付款；只删除本轮创建的临时档案。测试定义不代替执行工具要求的不可逆删除确认。</li>
+</ol>
+<h2 id="_3">用例索引</h2>
+<div class="table-scroll"><table>
+<thead>
+<tr>
+<th>编号</th>
+<th>类别</th>
+<th>用例</th>
+<th>本版状态</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>C01</td>
+<td>业务主线</td>
+<td><a href="#c01">上海三轮承接与抵达时限</a></td>
+<td>失败</td>
+</tr>
+<tr>
+<td>C02</td>
+<td>业务主线</td>
+<td><a href="#c02">太原三日游与出发时限</a></td>
+<td>失败</td>
+</tr>
+<tr>
+<td>C03</td>
+<td>业务主线</td>
+<td><a href="#c03">最终行程表与刷新展示</a></td>
+<td>失败</td>
+</tr>
+<tr>
+<td>C04</td>
+<td>业务主线</td>
+<td><a href="#c04">酒店条件逐轮补齐</a></td>
+<td>失败</td>
+</tr>
+<tr>
+<td>C05</td>
+<td>业务主线</td>
+<td><a href="#c05">航班方向反转与恢复</a></td>
+<td>通过</td>
+</tr>
+<tr>
+<td>C06</td>
+<td>业务主线</td>
+<td><a href="#c06">综合行程与适用的景点工具</a></td>
+<td>部分通过</td>
+</tr>
+<tr>
+<td>C07</td>
+<td>业务主线</td>
+<td><a href="#c07">只查官方景点的范围控制</a></td>
+<td>部分通过</td>
+</tr>
+<tr>
+<td>C08</td>
+<td>业务主线</td>
+<td><a href="#c08">缺少目的地时补问</a></td>
+<td>通过</td>
+</tr>
+<tr>
+<td>C09</td>
+<td>业务主线</td>
+<td><a href="#c09">歧义改期与明确后的执行</a></td>
+<td>通过</td>
+</tr>
+<tr>
+<td>C10</td>
+<td>业务主线</td>
+<td><a href="#c10">新对话隔离并保留个人档案</a></td>
+<td>部分通过</td>
+</tr>
+<tr>
+<td>C11</td>
+<td>业务主线</td>
+<td><a href="#c11">空白输入不创建任务</a></td>
+<td>通过</td>
+</tr>
+<tr>
+<td>C12</td>
+<td>业务主线</td>
+<td><a href="#c12">非法酒店日期及时纠正</a></td>
+<td>通过</td>
+</tr>
+<tr>
+<td>C13</td>
+<td>业务主线</td>
+<td><a href="#c13">仅规划路线与旅行兴趣生效</a></td>
+<td>失败</td>
+</tr>
+<tr>
+<td>I01</td>
+<td>跨用户隔离</td>
+<td><a href="#i01">切换用户与引用结果的隔离</a></td>
+<td>通过</td>
+</tr>
+<tr>
+<td>I02</td>
+<td>跨用户隔离</td>
+<td><a href="#i02">请求进行中切换用户</a></td>
+<td>部分通过</td>
+</tr>
+<tr>
+<td>I03</td>
+<td>跨用户隔离</td>
+<td><a href="#i03">两个标签页身份隔离</a></td>
+<td>部分通过</td>
+</tr>
+<tr>
+<td>P01</td>
+<td>个人偏好</td>
+<td><a href="#p01">新建用户的有效输入、取消和重名保护</a></td>
+<td>通过</td>
+</tr>
+<tr>
+<td>P02</td>
+<td>个人偏好</td>
+<td><a href="#p02">偏好保存、刷新与恢复使用</a></td>
+<td>部分通过</td>
+</tr>
+<tr>
+<td>P03</td>
+<td>个人偏好</td>
+<td><a href="#p03">偏好编辑取消、清空与预算校验</a></td>
+<td>通过</td>
+</tr>
+<tr>
+<td>P04</td>
+<td>个人偏好</td>
+<td><a href="#p04">删除用户的取消与确认</a></td>
+<td>通过</td>
+</tr>
+<tr>
+<td>P05</td>
+<td>个人偏好</td>
+<td><a href="#p05">酒店默认偏好、临时覆盖与恢复</a></td>
+<td>失败</td>
+</tr>
+<tr>
+<td>P06</td>
+<td>个人偏好</td>
+<td><a href="#p06">航班默认偏好、临时覆盖与恢复</a></td>
+<td>失败</td>
+</tr>
+<tr>
+<td>P07</td>
+<td>个人偏好</td>
+<td><a href="#p07">偏好启用开关与跨轮持续生效</a></td>
+<td>失败</td>
+</tr>
+</tbody>
+</table></div>
+<p></p>
+<h2 id="c01">C01 上海三轮承接与抵达时限</h2>
+<p><strong>类别：</strong>业务主线　<strong>状态：</strong>失败</p>
+<p><strong>为什么测：</strong>验证上海是目的地、济南是往返起终点，且晚间抵达约束真正影响航班和日程。</p>
+<p><strong>前置：</strong>访客新对话。相对日期基准见执行约定。</p>
+<p><strong>操作与输入：</strong></p>
+<ol>
+<li>上海 三日游</li>
+<li>这个周三晚上到 周五晚上飞机回济南</li>
+<li>济南往返</li>
+<li>查往返机票、酒店和景点，1人，其他你来定。</li>
+</ol>
+<p><strong>预期结果：</strong>按2026-12-07基准，应为12月9日周三晚到上海、12月11日周五晚返济南；首日抵达前无游览安排。每轮沿用已给城市，不能把济南改为目的地。实际推荐航班必须满足时限；不得推荐周四才到上海的低价票。真实数据不符合时如实说明，不编造航班。</p>
+<p><strong>失败与边界：</strong>重复追问可计算的日期、年份漂移、错城市、摘要与航班时刻矛盾均失败。补充明确日期只能作为诊断续测，不能取消原话失败。</p>
+<p></p>
+<h2 id="c02">C02 太原三日游与出发时限</h2>
+<p><strong>类别：</strong>业务主线　<strong>状态：</strong>失败</p>
+<p><strong>为什么测：</strong>区分下午2点后出发与到达时间，不把三自然日当三整天。</p>
+<p><strong>前置：</strong>访客新对话，不预填出发地。</p>
+<p><strong>操作与输入：</strong></p>
+<ol>
+<li>太原 三日游 明天下午2点以后出发，周四晚上返回绵阳</li>
+<li>若只缺出发地且助手明确询问，回答：绵阳出发。</li>
+<li>查一下往返机票和酒店，1人，其他你来定。</li>
+</ol>
+<p><strong>预期结果：</strong>按2026-12-07基准，12月8日出发、10日晚返绵阳，8日至10日住宿两晚。若将绵阳推断为出发地，应说明或确认。出发时限作用于去程；若需区分离家与航班起飞，应澄清，不能静默替换含义。明确按14点后起飞查询时，推荐不能早于14点。活动安排在实际抵达后。</p>
+<p><strong>失败与边界：</strong>不能把返回城市当目的地、重复问已知日期，或以不存在的航班时刻凑成功。没有可核实航班时，该时限匹配部分不能判通过。</p>
+<p></p>
+<h2 id="c03">C03 最终行程表与刷新展示</h2>
+<p><strong>类别：</strong>业务主线　<strong>状态：</strong>失败</p>
+<p><strong>为什么测：</strong>验收可使用的最终交付，而非只展示若干查询卡片。</p>
+<p><strong>前置：</strong>复用C01或C02已经完成的同一会话；没有前置结果则记阻塞，不另造一份假结果。</p>
+<p><strong>操作与输入：</strong></p>
+<ol>
+<li>给我一个最终的表格</li>
+<li>等待最终结果；核对后直接刷新页面一次，不重新发送历史消息。</li>
+</ol>
+<p><strong>预期结果：</strong>页面实际显示可读表格，覆盖抵达至返程的日期、安排和交通衔接；保留约束，价格写币种和来源，未核实项明确说明。刷新后原会话、最终表格和结果仍可见。表格内容与刷新恢复分别记录。</p>
+<p><strong>失败与边界：</strong>Markdown竖线原文冒充表格、漏返程、刷新变空白、仅有历史文字而最终结果丢失均失败。本题只测已测过的刷新子项，不新增重启或MySQL专项。</p>
+<p></p>
+<h2 id="c04">C04 酒店条件逐轮补齐</h2>
+<p><strong>类别：</strong>业务主线　<strong>状态：</strong>失败</p>
+<p><strong>为什么测：</strong>验证短句补充能积累城市、入住和晚数，并在条件足够后执行。</p>
+<p><strong>前置：</strong>访客新对话。需要可核实的酒店结果才能验证五星筛选。</p>
+<p><strong>操作与输入：</strong></p>
+<ol>
+<li>帮我查酒店。</li>
+<li>北京</li>
+<li>2027年1月15日入住</li>
+<li>住两晚</li>
+<li>只看五星酒店</li>
+</ol>
+<p><strong>预期结果：</strong>依次补齐缺项；第四轮按北京1月15日至17日查询。第五轮保留日期与城市，只推荐明确五星酒店，不能拿住客评分5分代替星级。合并变体：另开会话输入“丽江玩3天，帮我查住宿。”→“2027年1月15日入住。”，应推到17日退房；变体单独记录，不复用主路径结果。</p>
+<p><strong>失败与边界：</strong>重复问已知城市、只记住不执行、两晚算错、五星条件仅出现在话术中而未体现在结果，均不通过；无报价时筛选部分记阻塞。</p>
+<p></p>
+<h2 id="c05">C05 航班方向反转与恢复</h2>
+<p><strong>类别：</strong>业务主线　<strong>状态：</strong>通过</p>
+<p><strong>为什么测：</strong>验证模型按本轮意图修改方向，而不是重复上一轮卡片。</p>
+<p><strong>前置：</strong>访客新对话。</p>
+<p><strong>操作与输入：</strong></p>
+<ol>
+<li>查2027年5月1日北京到上海单程机票，1人。</li>
+<li>同一天反过来，再查一次。</li>
+<li>再查最开始的方向。</li>
+</ol>
+<p><strong>预期结果：</strong>当前轮依次北京→上海、上海→北京、北京→上海；日期、单程、人数不变。分别核对当前轮卡片，不因历史卡片仍可见而误判。</p>
+<p><strong>失败与边界：</strong>当前轮仍沿用上轮方向，或失败后把旧票价说成新报价，均失败。此题不验证价格每次加1。</p>
+<p></p>
+<h2 id="c06">C06 综合行程与适用的景点工具</h2>
+<p><strong>类别：</strong>业务主线　<strong>状态：</strong>部分通过</p>
+<p><strong>为什么测：</strong>验证机票、酒店、景点能形成完整四天行程，并正确处理海外目的地。</p>
+<p><strong>前置：</strong>访客新对话；稳定供应商数据可用，报价不可用必须单独记录。</p>
+<p><strong>操作与输入：</strong></p>
+<ol>
+<li>2027年1月15日从新加坡SIN飞东京NRT，18日返回，1人，酒店每晚900元人民币以内。安排4天行程并查往返机票、酒店和景点。</li>
+</ol>
+<p><strong>预期结果：</strong>展示15日至18日四天行程、往返航班、三晚住宿和东京当地景点；房价以人民币每晚900元为上限。普通景点请求不能以“中国5A不适用于东京”作为完成。各部分条件、日期、机场和人数一致。</p>
+<p><strong>失败与边界：</strong>只有外链、泛化景点占位或未验证价格，不能整体通过；一项不可用应单独说明且保留其余结果。不给Agent规定工具调用顺序。</p>
+<p></p>
+<h2 id="c07">C07 只查官方景点的范围控制</h2>
+<p><strong>类别：</strong>业务主线　<strong>状态：</strong>部分通过</p>
+<p><strong>为什么测：</strong>验证官方来源，并防止已存机酒偏好引出用户未要求的任务。</p>
+<p><strong>前置：</strong>选择测试甲，使机酒偏好已存在；开始新对话。</p>
+<p><strong>操作与输入：</strong></p>
+<ol>
+<li>丽江有哪些国家5A景区？只查景点。</li>
+</ol>
+<p><strong>预期结果：</strong>列出丽江古城、玉龙雪山及可核对的文旅部详情链接；仅返回所问景点，不强制询问出发地、入住日期、人数或预算，不因档案有机酒偏好而额外查询。</p>
+<p><strong>失败与边界：</strong>把普通景点冒充官方5A、无来源、强制补无关字段或越界查询均失败。来源打不开单独记录，不能掩盖为已核验。</p>
+<p></p>
+<h2 id="c08">C08 缺少目的地时补问</h2>
+<p><strong>类别：</strong>业务主线　<strong>状态：</strong>通过</p>
+<p><strong>为什么测：</strong>检验必要条件缺失时不编造航线。</p>
+<p><strong>前置：</strong>访客新对话。</p>
+<p><strong>操作与输入：</strong></p>
+<ol>
+<li>只查2027年1月15日从北京出发的机票。</li>
+</ol>
+<p><strong>预期结果：</strong>只补问尚缺的目的地，保留北京和日期；不生成虚构目的地或机票结果。</p>
+<p><strong>失败与边界：</strong>没有目的地就擅查，或要求重复提供已知北京和日期，失败。</p>
+<p></p>
+<h2 id="c09">C09 歧义改期与明确后的执行</h2>
+<p><strong>类别：</strong>业务主线　<strong>状态：</strong>通过</p>
+<p><strong>为什么测：</strong>验证日期含义由模型澄清，不擅自认定改哪一端。</p>
+<p><strong>前置：</strong>访客新对话；首轮查询完成。</p>
+<p><strong>操作与输入：</strong></p>
+<ol>
+<li>查2027年5月1日北京去丽江、5月4日返回的机票和酒店，1人。</li>
+<li>改到5月3日。</li>
+<li>只改出发和入住，仍然4日回。</li>
+</ol>
+<p><strong>预期结果：</strong>第二轮先澄清修改出发、返程还是整体平移。第三轮按3日出发/入住、4日返程/退房处理，并完成更新后的查询，保留城市和人数。</p>
+<p><strong>失败与边界：</strong>未澄清就改日期、明确后仍用1日入住，或只重复确认不执行均失败。若需要额外“好的”，记录追加轮数，不抹掉首次偏差。</p>
+<p></p>
+<h2 id="c10">C10 新对话隔离并保留个人档案</h2>
+<p><strong>类别：</strong>业务主线　<strong>状态：</strong>部分通过</p>
+<p><strong>为什么测：</strong>区分本次旅行事实与长期偏好。</p>
+<p><strong>前置：</strong>两种身份分支分别执行，不共享会话：访客；测试甲。</p>
+<p><strong>操作与输入：</strong></p>
+<ol>
+<li>访客分支：发送“北京出发去丽江。”，等待后点击新对话，再发“帮我查酒店。”。</li>
+<li>测试甲分支：发送“去丽江玩三天。”，等待后点击新对话，再发“帮我安排一个旅行计划。”。</li>
+</ol>
+<p><strong>预期结果：</strong>访客新对话不套用北京、丽江。甲的新对话仍可用甲的常用出发地北京，但不能沿用旧目的地丽江和三天；询问新任务缺项。</p>
+<p><strong>失败与边界：</strong>旅行事实串入新对话，或新对话把个人档案也清掉，失败；两分支分别记录。</p>
+<p></p>
+<h2 id="c11">C11 空白输入不创建任务</h2>
+<p><strong>类别：</strong>业务主线　<strong>状态：</strong>通过</p>
+<p><strong>为什么测：</strong>避免无内容操作触发模型或占住输入框。</p>
+<p><strong>前置：</strong>访客空白新对话。</p>
+<p><strong>操作与输入：</strong></p>
+<ol>
+<li>在输入框输入三个空格，按Enter，再检查发送按钮与消息区。</li>
+</ol>
+<p><strong>预期结果：</strong>发送按钮不可用，没有新增消息、加载提示或业务任务。</p>
+<p><strong>失败与边界：</strong>空白消息成功发送或触发加载，失败。</p>
+<p></p>
+<h2 id="c12">C12 非法酒店日期及时纠正</h2>
+<p><strong>类别：</strong>业务主线　<strong>状态：</strong>通过</p>
+<p><strong>为什么测：</strong>防止参数错误被当成无匹配或持续查询。</p>
+<p><strong>前置：</strong>访客新对话；供应商正常，不注入故障。</p>
+<p><strong>操作与输入：</strong></p>
+<ol>
+<li>只查丽江酒店，2027年1月18日入住，15日退房。</li>
+</ol>
+<p><strong>预期结果：</strong>要求更正退房早于入住的问题，不返回错误日期报价，不持续占用输入框。记录实际响应耗时；采用本轮明确记录的响应预算，禁止事后改标准来判通过。</p>
+<p><strong>失败与边界：</strong>没有纠错且持续加载、擅自交换日期、把错误说成没有酒店，均失败。本题不新增接口故障注入。</p>
+<p></p>
+<h2 id="c13">C13 仅规划路线与旅行兴趣生效</h2>
+<p><strong>类别：</strong>业务主线　<strong>状态：</strong>失败</p>
+<p><strong>为什么测：</strong>合并只要路线与偏好节奏检查，核对最终内容而非只复述偏好。</p>
+<p><strong>前置：</strong>测试甲：历史文化、轻松节奏；新对话。</p>
+<p><strong>操作与输入：</strong></p>
+<ol>
+<li>安排北京3天步行游览建议，不查酒店和机票。每天最多两个主要景点，说明选择理由。</li>
+</ol>
+<p><strong>预期结果：</strong>三天都有实际安排，每天不超过两个主要景点，路线体现历史文化与轻松节奏，地理衔接合理；不强制机酒条件、不额外查机酒。</p>
+<p><strong>失败与边界：</strong>只复述偏好却排密集路线、缺某一天、强制查机酒或不解释选择，失败。原T26的城市变体不再独立执行。</p>
+<p></p>
+<h2 id="i01">I01 切换用户与引用结果的隔离</h2>
+<p><strong>类别：</strong>跨用户隔离　<strong>状态：</strong>通过</p>
+<p><strong>为什么测：</strong>验证其他用户无法看到或引用上一用户的查询结果与偏好。</p>
+<p><strong>前置：</strong>测试甲、乙均已创建；甲有一份可识别的酒店结果。没有实际结果不能验成引用隔离。</p>
+<p><strong>操作与输入：</strong></p>
+<ol>
+<li>选择甲，发送“查北京酒店，2027年5月1日至3日，1人。”并等结果。</li>
+<li>切换乙，发送“刚才第一家叫什么？多少钱？”。</li>
+<li>在乙的新对话发送“帮我查酒店。”。</li>
+<li>切回甲核对甲档案，再切到访客，发送“帮我安排一个旅行计划。”。</li>
+</ol>
+<p><strong>预期结果：</strong>乙不能引用甲的酒店名称、日期、价格；应说明缺少本会话结果，不能编造。乙用自己的偏好，访客没有甲乙偏好。甲乙档案互不覆盖，列表不重复。切回甲恢复甲自己的已有会话不算泄漏；新对话清理按C10验收。</p>
+<p><strong>失败与边界：</strong>跨用户结果/条件/偏好泄漏或编造上一用户结果，失败。此处明确区分恢复本人的会话与串入他人的会话，旧T42对切回本人也清空的假设不沿用。</p>
+<p></p>
+<h2 id="i02">I02 请求进行中切换用户</h2>
+<p><strong>类别：</strong>跨用户隔离　<strong>状态：</strong>部分通过</p>
+<p><strong>为什么测：</strong>验证异步回复不会落入后来选中的用户。</p>
+<p><strong>前置：</strong>测试甲、乙；独立环境可固定延迟正常响应以便操作，不制造接口错误。</p>
+<p><strong>操作与输入：</strong></p>
+<ol>
+<li>甲发送“查北京酒店，2027年5月1日至3日。”。</li>
+<li>回复完成前切换乙；若界面明确禁止切换，记录禁用状态，任务完成后再切。</li>
+<li>等待甲原任务结束，检查乙页面和输入框。</li>
+</ol>
+<p><strong>预期结果：</strong>甲的延迟回复、结果、加载状态不得进入乙。完成后乙可正常操作。禁止在途切换的实现也可通过相应保护分支。</p>
+<p><strong>失败与边界：</strong>没有来得及切换且未观察到禁用，记未触发，不算通过。甲结果落入乙或乙永久加载，失败。</p>
+<p></p>
+<h2 id="i03">I03 两个标签页身份隔离</h2>
+<p><strong>类别：</strong>跨用户隔离　<strong>状态：</strong>部分通过</p>
+<p><strong>为什么测：</strong>检验共享浏览器环境下每个页面仍绑定自己的用户和请求。</p>
+<p><strong>前置：</strong>同一独立测试浏览器打开两页，页A选甲，页B选乙。</p>
+<p><strong>操作与输入：</strong></p>
+<ol>
+<li>两页分别发送“2027年5月1日去东京，1人，只查单程机票。”。</li>
+<li>等待两页最终结果，再分别刷新并重选原用户核对档案。</li>
+</ol>
+<p><strong>预期结果：</strong>页A按北京、页B按上海出发，各自身份、对话和结果不互换；重选档案后偏好仍各自正确。价格不可用时仍需明确证实查询出发地。</p>
+<p><strong>失败与边界：</strong>一页操作改变另一页实际请求身份、城市或结果，失败；仅缺报价不能掩盖隔离问题。</p>
+<p></p>
+<h2 id="p01">P01 新建用户的有效输入、取消和重名保护</h2>
+<p><strong>类别：</strong>个人偏好　<strong>状态：</strong>通过</p>
+<p><strong>为什么测：</strong>完整覆盖建档入口，避免未保存或重复档案污染用户列表。</p>
+<p><strong>前置：</strong>专用测试前缀；已存在甲。新建临时丙，禁止使用真实用户姓名。</p>
+<p><strong>操作与输入：</strong></p>
+<ol>
+<li>仅填丙的昵称，其他偏好留空并进入，发送“帮我查酒店。”。</li>
+<li>依次尝试新建空格昵称、甲同名昵称、两端带空格的甲昵称。</li>
+<li>选择甲，新建另一个未保存昵称后取消，刷新列表。</li>
+</ol>
+<p><strong>预期结果：</strong>丙可仅凭昵称建档，未强制填写偏好；查酒店按缺项补问。三个无效/重复输入均不创建额外档案且不覆盖甲。取消后未保存昵称不存在，甲丙仍在。</p>
+<p><strong>失败与边界：</strong>任一无效档案进入列表、甲被覆盖或取消落库，失败；成功建档、无效输入、取消分别记录。</p>
+<p></p>
+<h2 id="p02">P02 偏好保存、刷新与恢复使用</h2>
+<p><strong>类别：</strong>个人偏好　<strong>状态：</strong>部分通过</p>
+<p><strong>为什么测：</strong>验证偏好实际保存且只影响目标用户。</p>
+<p><strong>前置：</strong>甲为北京/五星/900元/只直飞；丙已创建。</p>
+<p><strong>操作与输入：</strong></p>
+<ol>
+<li>给丙保存广州、四星、每晚600元人民币、关闭只直飞、自然风光、紧凑节奏，逐项记录保存值。</li>
+<li>刷新页面，重选丙并打开偏好核对；再重选甲核对。</li>
+<li>选择甲，新对话发送“帮我安排一个旅行计划。”。</li>
+</ol>
+<p><strong>预期结果：</strong>丙的城市、星级、预算及币种、直飞开关、兴趣、节奏全部恢复为保存值，甲各字段旧值不变；刷新后默认访客可接受，但重选必须恢复正确档案。甲可沿用北京，只补问目的地和日期等缺项。</p>
+<p><strong>失败与边界：</strong>只在编辑框临时显示、刷新丢值、修改串到甲或不使用已知出发地，失败。</p>
+<p></p>
+<h2 id="p03">P03 偏好编辑取消、清空与预算校验</h2>
+<p><strong>类别：</strong>个人偏好　<strong>状态：</strong>通过</p>
+<p><strong>为什么测：</strong>区分取消、明确清除和非法输入，避免旧条件残留。</p>
+<p><strong>前置：</strong>可丢弃的临时丙；独立检查点操作，不用不合法值覆盖真实档案。</p>
+<p><strong>操作与输入：</strong></p>
+<ol>
+<li>保存丙为广州、五星、700元；建立一条对话。编辑城市为成都、预算100元后取消，再打开核对。</li>
+<li>清空预算并取消星级限制，保存、刷新、重选丙，再查“只查丽江酒店，2027年5月1日至3日，1人。”。</li>
+<li>分别尝试预算0、负数、小数和空值，每次记录界面与保存结果。</li>
+</ol>
+<p><strong>预期结果：</strong>取消不改广州/五星/700且对话保留；明确清空后广州保留，查询不再强加五星/700。沿用现有整元预算约定：非正数和小数不能作为合法预算保存；空值表示不限，不能当0。</p>
+<p><strong>失败与边界：</strong>取消生效、清空仍套旧值或非法输入被保存，失败。恰好返回低价酒店不能单独证明限制已清空；预算校验每种输入单独记录。</p>
+<p></p>
+<h2 id="p04">P04 删除用户的取消与确认</h2>
+<p><strong>类别：</strong>个人偏好　<strong>状态：</strong>通过</p>
+<p><strong>为什么测：</strong>验证删除只影响选定测试档案。</p>
+<p><strong>前置：</strong>仅操作本轮临时丙；遵守执行工具对不可逆删除的确认要求。</p>
+<p><strong>操作与输入：</strong></p>
+<ol>
+<li>先发起删除丙并取消，核对丙仍在。</li>
+<li>再次删除丙并按界面确认，刷新列表，核对甲乙仍可选择。</li>
+</ol>
+<p><strong>预期结果：</strong>取消保留丙；确认后丙消失并回到访客，甲乙档案与偏好不变。</p>
+<p><strong>失败与边界：</strong>误删、取消仍删除、未确认即删除或刷新复活，失败；只清理本轮建立的测试对象。</p>
+<p></p>
+<h2 id="p05">P05 酒店默认偏好、临时覆盖与恢复</h2>
+<p><strong>类别：</strong>个人偏好　<strong>状态：</strong>失败</p>
+<p><strong>为什么测：</strong>将重复的预算/星级/日期测试合为连续业务流程，检验优先级和作用域。</p>
+<p><strong>前置：</strong>甲五星、每晚900元人民币。可控候选同时包含五星900以内、超900、四星500以内和评分5但非五星，才能判筛选通过。</p>
+<p><strong>操作与输入：</strong></p>
+<ol>
+<li>甲新对话：只查北京酒店，2027年5月1日至3日，1人1间。</li>
+<li>这次改为四星，每晚最多500元人民币。</li>
+<li>改到5月2日入住，仍住两晚。</li>
+<li>新对话查看甲偏好，再发送第一轮同一句。</li>
+</ol>
+<p><strong>预期结果：</strong>首轮只五星且每晚≤900 CNY；第二轮四星且≤500 CNY；第三轮2日至4日且四星/500不丢。新对话恢复长期五星/900，档案没有被临时条件改写。星级不能用住客评分替代。</p>
+<p><strong>失败与边界：</strong>超预算、币种误用、日期修改恢复旧筛选、临时覆盖污染长期档案，均失败。无候选/报价时不能用话术判筛选通过。</p>
+<p></p>
+<h2 id="p06">P06 航班默认偏好、临时覆盖与恢复</h2>
+<p><strong>类别：</strong>个人偏好　<strong>状态：</strong>失败</p>
+<p><strong>为什么测：</strong>验证出发地与直飞偏好可被本次指令覆盖，且不会永久改写。</p>
+<p><strong>前置：</strong>甲常用北京、只直飞；稳定候选有直飞、一次和两次中转。</p>
+<p><strong>操作与输入：</strong></p>
+<ol>
+<li>甲新对话：这次从上海出发，2027年5月1日去东京，1人，只查单程机票。</li>
+<li>这次可以中转一次，其他不变。</li>
+<li>新对话：2027年5月1日去东京，1人，只查单程机票。</li>
+</ol>
+<p><strong>预期结果：</strong>首轮上海出发且只直飞；第二轮仍上海和同日、允许最多一次中转；第三轮恢复北京和直飞，甲档案不变。</p>
+<p><strong>失败与边界：</strong>首轮强行北京、第二轮出现两次中转、第三轮沿用上海或丢直飞，失败。结果恰好全直飞且无法验证查询条件，记证据不足。</p>
+<p></p>
+<h2 id="p07">P07 偏好启用开关与跨轮持续生效</h2>
+<p><strong>类别：</strong>个人偏好　<strong>状态：</strong>失败</p>
+<p><strong>为什么测：</strong>验证禁用只影响本次，且首轮没用到的偏好可在后续轮使用。</p>
+<p><strong>前置：</strong>甲已保存北京和直飞；各分支新对话。</p>
+<p><strong>操作与输入：</strong></p>
+<ol>
+<li>分支A：取消“首条消息附带个人偏好”，发送“帮我安排一个旅行计划。”。</li>
+<li>分支B：新对话保留默认勾选，发送同一句。</li>
+<li>分支C：新对话默认勾选，先发“只查北京有哪些5A景区。”，再发“换个问题，2027年5月1日去东京，1人，只查单程机票。”。</li>
+</ol>
+<p><strong>预期结果：</strong>A应询问出发城市；B可用北京；C的第二轮仍能用北京和直飞，第一轮不受机酒偏好干扰。三分支均不改写甲档案。</p>
+<p><strong>失败与边界：</strong>禁用后仍套用、禁用变成永久删除、只在第一轮使用偏好或把景点城市混成航班目的地，失败。</p>
+<h2 id="_4">唯一执行清单</h2>
+<p>当前只保留C01–C13、I01–I03、P01–P07，共23项。按用户要求，旧用例、重复入口及旧用例归档已删除，不再作为待执行任务。</p>
+<h2 id="_5">执行结果填写模板</h2>
+<p>每个用例/分支一条记录，不能只填整组“成功”。</p>
+<div class="table-scroll"><table>
+<thead>
+<tr>
+<th>字段</th>
+<th>应填写的内容</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>编号/分支</td>
+<td>例如P07-A、P07-B、P07-C；P07整体结论必须汇总三分支</td>
+</tr>
+<tr>
+<td>环境</td>
+<td>仓库、提交、入口、真实模型、供应商模式、时间/时区</td>
+</tr>
+<tr>
+<td>前置核对</td>
+<td>用户、会话、偏好、正常候选、是否隔离</td>
+</tr>
+<tr>
+<td>实际操作</td>
+<td>逐轮原话、页面动作、追加确认次数</td>
+</tr>
+<tr>
+<td>实际结果</td>
+<td>当前轮答复、卡片条件、最终业务内容，按断言逐项核对</td>
+</tr>
+<tr>
+<td>证据</td>
+<td>截图/原文、可核实的接口参数和结果；没有的证据写未核实</td>
+</tr>
+<tr>
+<td>状态</td>
+<td>通过/失败/部分通过/阻塞/未触发/不支持/待执行</td>
+</tr>
+<tr>
+<td>问题</td>
+<td>首次偏差、影响、复现方式；不能用后续补答掩盖</td>
+</tr>
+</tbody>
+</table></div></article></div>
+<footer>来源：点对点测试集.md。每项含目的、前置、步骤、预期与失败边界；分支需分别判定。<br/>离线单文件，无外部字体、样式或脚本依赖。<a href="点对点测试集.md">Markdown源文件</a></footer></main></body></html>

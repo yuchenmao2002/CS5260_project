@@ -103,7 +103,12 @@ def within_live_flight_horizon(
     horizon_days: int | None = None,
     today: date | None = None,
 ) -> bool:
-    """True when departure is today..today+horizon (inclusive). Past dates → live attempt."""
+    """True when departure is today..today+horizon (inclusive). Past dates → live attempt.
+
+    Mock quote mode has no live collection window, so every dated query is in-horizon.
+    """
+    if horizon_days is None and getattr(settings, "QUOTE_PROVIDER", "mock") == "mock":
+        return True
     delta = days_until_departure(departure_date, today=today)
     if delta is None:
         return True  # missing date: try live rather than invent a far-out skip

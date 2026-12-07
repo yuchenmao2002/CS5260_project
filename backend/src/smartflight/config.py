@@ -83,6 +83,7 @@ class Settings:
         )
         # Live Google Flights API only when departure is within this many days
         # (inclusive). Beyond the horizon, return a dated Google Flights search entry.
+        # Ignored when QUOTE_PROVIDER=mock (mock has no live collection window).
         self.FLIGHT_LIVE_SEARCH_HORIZON_DAYS: int = int(
             os.getenv("FLIGHT_LIVE_SEARCH_HORIZON_DAYS", "30")
         )

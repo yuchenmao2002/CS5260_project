@@ -106,16 +106,21 @@ export default function App() {
   }
 
   const startFreshChat = () => {
+    if (loading) return
     sessionIdRef.current = createSessionId()
     setMessages([])
     setActiveTags([])
     setPrefsUsedThisChat(false)
-    setLoading(false)
     setLoadingMessage(null)
     setLoadingStage(null)
+    chatsByUserRef.current[activeUserId] = {
+      sessionId: sessionIdRef.current,
+      messages: [],
+    }
   }
 
   const selectUser = (userId: string) => {
+    if (loading || userId === activeUserId) return
     chatsByUserRef.current[activeUserId] = {
       sessionId: sessionIdRef.current,
       messages,
@@ -126,11 +131,23 @@ export default function App() {
     if (cached) {
       sessionIdRef.current = cached.sessionId
       setMessages(cached.messages)
+      setPrefsUsedThisChat(cached.messages.length > 0)
     } else {
-      startFreshChat()
+      sessionIdRef.current = createSessionId()
+      setMessages([])
+      setActiveTags([])
+      setPrefsUsedThisChat(false)
+      setLoadingMessage(null)
+      setLoadingStage(null)
     }
-    setPrefsUsedThisChat(false)
   }
+
+  useEffect(() => {
+    chatsByUserRef.current[activeUserId] = {
+      sessionId: sessionIdRef.current,
+      messages,
+    }
+  }, [activeUserId, messages])
 
   useEffect(() => {
     fetch('https://get.geojs.io/v1/ip/geo.json')

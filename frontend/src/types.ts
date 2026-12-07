@@ -89,12 +89,12 @@ export interface HotelStay {
   stars?: number | null
   starsSource?: string | null
   guestRating?: number | null
-  bookingUrl: string
+  bookingUrl?: string | null
   googleHotelsUrl?: string | null
   bookingComUrl?: string | null
   sourceUrl?: string | null
   summary?: string | null
-  searchedAt: string
+  searchedAt?: string | null
   quoteStatus?: string | null
   priceSource?: string | null
   dataMode?: string | null

@@ -116,11 +116,14 @@ def test_sichuan_province_flights_use_chengdu_hubs_only():
     assert "PZI" not in enriched["flight_query"]["to_airports"]
 
 
-def test_flight_horizon_boundary_inclusive_30_days():
+def test_flight_horizon_boundary_inclusive_30_days(monkeypatch):
     today = date(2026, 4, 1)
+    monkeypatch.setattr(settings, "QUOTE_PROVIDER", "live")
     assert settings.FLIGHT_LIVE_SEARCH_HORIZON_DAYS == 30
     assert within_live_flight_horizon((today + timedelta(days=30)).isoformat(), today=today)
     assert not within_live_flight_horizon((today + timedelta(days=31)).isoformat(), today=today)
+    monkeypatch.setattr(settings, "QUOTE_PROVIDER", "mock")
+    assert within_live_flight_horizon((today + timedelta(days=120)).isoformat(), today=today)
 
 
 def test_flight_search_entry_url_carries_airports_and_dates():
