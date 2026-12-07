@@ -950,7 +950,7 @@ def _maybe_attach_playwright_flight_compare(
     flight_choices: list[FlightInformation],
 ) -> None:
     """Shadow Playwright scrape for comparison; does not replace the API primary source."""
-    if getattr(settings, "QUOTE_PROVIDER", "live") != "live":
+    if getattr(settings, "QUOTE_PROVIDER", "mock") != "live":
         return
     if not getattr(settings, "BROWSER_QUOTE_ENABLED", False):
         return

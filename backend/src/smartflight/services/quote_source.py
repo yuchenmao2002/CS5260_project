@@ -61,12 +61,12 @@ class HotelFetch:
 
 
 def get_quote_provider():
-    name = getattr(settings, "QUOTE_PROVIDER", "live")
-    if name == "mock":
-        return MockQuoteProvider()
+    name = getattr(settings, "QUOTE_PROVIDER", "mock")
+    if name == "live":
+        return LiveQuoteProvider()
     if name == "replay":
         return ReplayQuoteProvider()
-    return LiveQuoteProvider()
+    return MockQuoteProvider()
 
 
 def _replay_dir() -> Path:

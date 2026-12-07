@@ -121,10 +121,10 @@ class Settings:
         self.BROWSER_QUOTE_CACHE_TTL_S: float = _float_env(
             "BROWSER_QUOTE_CACHE_TTL_S", 120.0
         )
-        # Quote data source. live is the only production default.
-        # mock and replay are for tests and offline demos; they are never a live-failure fallback.
-        provider = (os.getenv("QUOTE_PROVIDER") or "live").strip().lower()
-        self.QUOTE_PROVIDER: str = provider if provider in {"live", "replay", "mock"} else "live"
+        # Quote data source. Default mock while live Google Flights/Hotels scraping is unstable.
+        # Set QUOTE_PROVIDER=live to restore real collection. Mock is never a live-failure fallback.
+        provider = (os.getenv("QUOTE_PROVIDER") or "mock").strip().lower()
+        self.QUOTE_PROVIDER: str = provider if provider in {"live", "replay", "mock"} else "mock"
         self.QUOTE_MOCK_SEED: int = int(os.getenv("QUOTE_MOCK_SEED", "0"))
         self.QUOTE_MOCK_SCENARIO: str = (os.getenv("QUOTE_MOCK_SCENARIO") or "success").strip().lower()
         replay_dir = os.getenv("QUOTE_REPLAY_DIR")
