@@ -31,9 +31,15 @@ function itineraryModeLabel(plan: ItineraryPlan) {
 }
 
 function hotelModeLabel(hotel: HotelStay) {
-  if (hotel.quoteStatus === 'quoted' || hotel.dataMode === 'live_hotel_quote') {
+  if (hotel.dataMode === 'mock' || hotel.quoteStatus === 'mock' || hotel.priceSource === 'mock') {
+    return hotel.quoteStatus === 'unavailable' ? '模拟数据源无报价' : '模拟报价'
+  }
+  if (hotel.quoteStatus === 'quoted' || hotel.quoteStatus === 'live_quote' || hotel.dataMode === 'live_hotel_quote') {
     const when = formatWhen(hotel.searchedAt)
     return when ? `实时报价 · ${when}` : '实时报价'
+  }
+  if (hotel.quoteStatus === 'historical_reference' || hotel.dataMode === 'hotel_historical_reference') {
+    return '历史参考价'
   }
   if (hotel.dataMode === 'hotel_search_entry' || hotel.quoteStatus === 'search_entry') {
     return '预订入口'
@@ -65,6 +71,9 @@ function attractionModeLabel(place: AttractionPlace) {
 function flightModeLabel(flights: FlightOption[]) {
   const first = flights[0]
   if (!first) return '航班'
+  if (first.dataMode === 'mock' || first.quoteStatus === 'mock' || first.priceSource === 'mock') {
+    return first.quoteStatus === 'unavailable' ? '模拟数据源无报价' : '模拟报价'
+  }
   if (first.quoteStatus === 'live_quote' || first.dataMode === 'live_flight_quote') {
     return '实时报价'
   }
@@ -106,13 +115,20 @@ function formatPrice(hotel: HotelStay) {
     return `${cur}${low}–${high} / night${tag}`
   }
   if (hotel.pricePerNight == null) {
+    if (hotel.dataMode === 'mock' || hotel.quoteStatus === 'mock' || hotel.priceSource === 'mock') {
+      return '模拟数据源无报价'
+    }
     return hotel.quoteStatus === 'search_entry' ? '打开预订网站查看实时价格' : 'Price on booking site'
   }
   const amount = Number.isInteger(hotel.pricePerNight)
     ? hotel.pricePerNight.toString()
     : hotel.pricePerNight.toFixed(2)
   const tag =
-    hotel.quoteStatus === 'quoted'
+    hotel.dataMode === 'mock' || hotel.quoteStatus === 'mock' || hotel.priceSource === 'mock'
+      ? ' (模拟报价)'
+      : hotel.quoteStatus === 'historical_reference' || hotel.dataMode === 'hotel_historical_reference'
+        ? ' (历史参考价)'
+      : hotel.quoteStatus === 'quoted' || hotel.quoteStatus === 'live_quote'
       ? ''
       : hotel.quoteStatus === 'estimated' ||
           hotel.dataMode === 'hotel_reference' ||

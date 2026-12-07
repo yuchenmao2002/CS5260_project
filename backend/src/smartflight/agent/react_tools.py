@@ -7,9 +7,13 @@ import logging
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 
+from smartflight.services.temporal import TEMPORAL_SCHEMA, resolve_date_pair
+
 logger = logging.getLogger(__name__)
 
 MAX_TOOL_ROUNDS = 2
+
+_DATE_ABS = "Absolute YYYY-MM-DD only when the user named a calendar date. Prefer *_when for relative times."
 
 TOOL_SCHEMAS: list[dict] = [
     {
@@ -25,9 +29,12 @@ TOOL_SCHEMAS: list[dict] = [
                 "type": "object",
                 "properties": {
                     "destination": {"type": "string"},
-                    "days": {"type": "integer"},
-                    "start_date": {"type": "string", "description": "YYYY-MM-DD"},
-                    "end_date": {"type": "string"},
+                    "days": {"type": "integer", "description": "Inclusive trip days. Prefer with start_when for relative ranges."},
+                    "duration_days": {"type": "integer", "description": "Inclusive day count when end is not absolute."},
+                    "start_date": {"type": "string", "description": _DATE_ABS},
+                    "end_date": {"type": "string", "description": _DATE_ABS},
+                    "start_when": TEMPORAL_SCHEMA,
+                    "end_when": TEMPORAL_SCHEMA,
                     "travelers": {"type": "integer"},
                     "interests": {"type": "array", "items": {"type": "string"}},
                     "pace": {"type": "string"},
@@ -45,21 +52,25 @@ TOOL_SCHEMAS: list[dict] = [
             "description": (
                 "Search flights only. Does not plan an itinerary or search hotels. "
                 "Call only when the latest user message asks to search or refresh flights. "
-                "If that message also asks for other tasks, emit those calls in the same response."
+                "If that message also asks for other tasks, emit those calls in the same response. "
+                "For relative dates use departure_when / return_when / duration_days."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "origin": {"type": "string", "description": "Departure city or IATA"},
                     "destination": {"type": "string", "description": "Arrival city or IATA"},
-                    "departure_date": {"type": "string"},
-                    "return_date": {"type": "string"},
+                    "departure_date": {"type": "string", "description": _DATE_ABS},
+                    "return_date": {"type": "string", "description": _DATE_ABS},
+                    "departure_when": TEMPORAL_SCHEMA,
+                    "return_when": TEMPORAL_SCHEMA,
+                    "duration_days": {"type": "integer", "description": "Inclusive trip days when return is relative."},
                     "passengers": {"type": "integer"},
                     "seat_class": {"type": "string"},
                     "direct_only": {"type": "boolean"},
                     "language": {"type": "string", "enum": ["zh", "en"]},
                 },
-                "required": ["origin", "destination", "departure_date"],
+                "required": ["origin", "destination"],
             },
         },
     },
@@ -70,20 +81,24 @@ TOOL_SCHEMAS: list[dict] = [
             "description": (
                 "Search hotels only. Does not plan an itinerary or search flights. "
                 "Call only when the latest user message asks to search or refresh hotels. "
-                "If that message also asks for other tasks, emit those calls in the same response."
+                "If that message also asks for other tasks, emit those calls in the same response. "
+                "For relative stays use check_in_when / check_out_when / duration_nights."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "destination": {"type": "string"},
-                    "check_in": {"type": "string"},
-                    "check_out": {"type": "string"},
+                    "check_in": {"type": "string", "description": _DATE_ABS},
+                    "check_out": {"type": "string", "description": _DATE_ABS},
+                    "check_in_when": TEMPORAL_SCHEMA,
+                    "check_out_when": TEMPORAL_SCHEMA,
+                    "duration_nights": {"type": "integer"},
                     "travelers": {"type": "integer"},
                     "rooms": {"type": "integer"},
                     "area": {"type": "string"},
                     "language": {"type": "string", "enum": ["zh", "en"]},
                 },
-                "required": ["destination", "check_in", "check_out"],
+                "required": ["destination"],
             },
         },
     },
@@ -117,15 +132,19 @@ TOOL_SCHEMAS: list[dict] = [
                 "Save the user's actual trip or a lasting preference. Does not search or plan. "
                 "Call only when the latest message changes those facts and does not ask for an itinerary, flights, hotels, or attractions. "
                 "Set update_trip when the fields are the real trip. Set save_preference when the user states a lasting preference. "
-                "Leave both false for a comparison or hypothetical."
+                "Leave both false for a comparison or hypothetical. "
+                "Relative date changes should use start_when / end_when / duration_days."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "origin": {"type": "string"},
                     "destination": {"type": "string"},
-                    "start_date": {"type": "string", "description": "YYYY-MM-DD"},
-                    "end_date": {"type": "string"},
+                    "start_date": {"type": "string", "description": _DATE_ABS},
+                    "end_date": {"type": "string", "description": _DATE_ABS},
+                    "start_when": TEMPORAL_SCHEMA,
+                    "end_when": TEMPORAL_SCHEMA,
+                    "duration_days": {"type": "integer"},
                     "travelers": {"type": "integer"},
                     "days": {"type": "integer"},
                     "language": {"type": "string", "enum": ["zh", "en"]},
@@ -264,14 +283,82 @@ def _explicit(original: dict, *keys: str) -> dict:
     return {key: original[key] for key in keys if key in original and original[key] not in (None, "", [])}
 
 
-def _needs(tool: str, missing: list[str], original: dict) -> dict:
-    return {
+def _needs(tool: str, missing: list[str], original: dict, *, message: str | None = None) -> dict:
+    payload = {
         "status": "needs_input",
         "tool": tool,
         "missing": missing,
         "provided": _explicit(original, *original.keys()),
         "requires_follow_up": False,
     }
+    if message:
+        payload["message"] = message
+    return payload
+
+
+def _time_context(state: dict) -> dict:
+    existing = state.get("time_context") if isinstance(state.get("time_context"), dict) else None
+    if existing and existing.get("current_date"):
+        return existing
+    from smartflight.services.temporal import build_time_context
+
+    return build_time_context(
+        user_context=state.get("user_context") if isinstance(state.get("user_context"), dict) else {},
+        language=(state.get("trip_context") or {}).get("language"),
+    )
+
+
+def _resolve_tool_dates(
+    *,
+    tool: str,
+    role: str,
+    original: dict,
+    state: dict,
+    start_spec=None,
+    end_spec=None,
+    start_absolute=None,
+    end_absolute=None,
+    duration_days=None,
+    duration_nights=None,
+    required_start: bool = True,
+) -> tuple[dict | None, dict | None]:
+    """Return (error_payload, {"start": date|None, "end": date|None})."""
+    if (
+        start_spec is None
+        and end_spec is None
+        and start_absolute in (None, "")
+        and end_absolute in (None, "")
+        and duration_days is None
+        and duration_nights is None
+    ):
+        if required_start:
+            return _needs(tool, ["start_date"], original, message="Missing travel dates."), None
+        return None, {"start": None, "end": None}
+    result = resolve_date_pair(
+        start_spec=start_spec if isinstance(start_spec, dict) else None,
+        end_spec=end_spec if isinstance(end_spec, dict) else None,
+        start_absolute=start_absolute,
+        end_absolute=end_absolute,
+        duration_days=duration_days,
+        duration_nights=duration_nights,
+        time_context=_time_context(state),
+        trip_context=state.get("trip_context") or {},
+        role=role,
+    )
+    if result.needs_clarification or result.error:
+        missing = ["date_confirmation"] if result.needs_clarification else ["start_date"]
+        return (
+            _needs(
+                tool,
+                missing,
+                original,
+                message=result.message or result.ambiguity or result.error,
+            ),
+            None,
+        )
+    if required_start and not result.start:
+        return _needs(tool, ["start_date"], original, message="Missing travel dates."), None
+    return None, {"start": result.start, "end": result.end}
 
 
 def call_signature(name: str, args: dict) -> str:
@@ -283,25 +370,29 @@ def call_signature(name: str, args: dict) -> str:
     return name + ":" + json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str)
 
 
-def _trip_patch_from_flight(original: dict) -> dict:
-    patch = _explicit(original, "origin", "destination", "departure_date", "return_date", "passengers")
+def _trip_patch_from_flight(original: dict, departure: str | None = None, returning: str | None = None) -> dict:
+    patch = _explicit(original, "origin", "destination", "passengers")
     if patch.get("origin"):
         patch["departure_city"] = patch["origin"]
-    if patch.get("departure_date"):
-        patch["start_date"] = patch["departure_date"]
-    if patch.get("return_date"):
-        patch["end_date"] = patch["return_date"]
+    if departure:
+        patch["departure_date"] = departure
+        patch["start_date"] = departure
+    if returning:
+        patch["return_date"] = returning
+        patch["end_date"] = returning
     if patch.get("passengers"):
         patch["travelers"] = patch["passengers"]
     return patch
 
 
-def _trip_patch_from_hotel(original: dict) -> dict:
+def _trip_patch_from_hotel(original: dict, check_in: str | None = None, check_out: str | None = None) -> dict:
     patch = _explicit(original, "destination", "travelers")
-    if original.get("check_in"):
-        patch["start_date"] = original["check_in"]
-    if original.get("check_out"):
-        patch["end_date"] = original["check_out"]
+    if check_in:
+        patch["start_date"] = check_in
+        patch["check_in"] = check_in
+    if check_out:
+        patch["end_date"] = check_out
+        patch["check_out"] = check_out
     return patch
 
 
@@ -332,11 +423,34 @@ def run_plan_itinerary(args: dict, state: dict) -> dict:
     destination = (args.get("destination") or "").strip()
     if not destination:
         return _needs("plan_itinerary", ["destination"], original)
+    duration = args.get("duration_days") if args.get("duration_days") is not None else args.get("days")
+    has_temporal = any(
+        args.get(key) not in (None, "", {})
+        for key in ("start_when", "end_when", "start_date", "end_date", "duration_days")
+    )
+    start = end = None
+    if has_temporal or duration is not None:
+        err, resolved = _resolve_tool_dates(
+            tool="plan_itinerary",
+            role="trip",
+            original=original,
+            state=state,
+            start_spec=args.get("start_when"),
+            end_spec=args.get("end_when"),
+            start_absolute=args.get("start_date"),
+            end_absolute=args.get("end_date"),
+            duration_days=duration,
+            required_start=bool(args.get("start_when") or args.get("start_date") or duration is not None),
+        )
+        if err:
+            return err
+        start = resolved["start"] if resolved else None
+        end = resolved["end"] if resolved else None
     days = args.get("days")
-    start = _parse_date(args.get("start_date"))
-    end = _parse_date(args.get("end_date"))
     if days is None and start and end:
         days = max(1, (end - start).days + 1)
+    if days is None and duration is not None:
+        days = int(duration)
     if days is None:
         days = 3
     if start and not end:
@@ -364,12 +478,17 @@ def run_plan_itinerary(args: dict, state: dict) -> dict:
         history=history,
         user_input=args.get("notes") or state.get("user_input"),
     )
+    patch = _explicit(original, "destination", "days", "travelers")
+    if start:
+        patch["start_date"] = start.isoformat()
+    if end:
+        patch["end_date"] = end.isoformat()
     return {
         "status": "ok",
         "tool": "plan_itinerary",
         "itinerary": plan,
         "requires_follow_up": False,
-        "trip_context_patch": _explicit(original, "destination", "days", "start_date", "end_date", "travelers"),
+        "trip_context_patch": patch,
         "preference_patch": _explicit(original, "interests", "pace"),
     }
 
@@ -383,16 +502,31 @@ def run_search_flights(args: dict, state: dict) -> dict:
     prefs = state.get("user_preferences") or {}
     original = dict(args)
     args = _fill(args, ctx, "origin", "destination", "departure_date", "return_date", "passengers")
+    if not args.get("departure_date"):
+        args["departure_date"] = ctx.get("start_date") or ctx.get("check_in")
+    if not args.get("return_date"):
+        args["return_date"] = ctx.get("end_date") or ctx.get("check_out")
     origin = (args.get("origin") or "").strip()
     destination = (args.get("destination") or "").strip()
-    departure = args.get("departure_date")
-    missing = [
-        name
-        for name, value in (("origin", origin), ("destination", destination), ("departure_date", departure))
-        if not value
-    ]
+    missing = [name for name, value in (("origin", origin), ("destination", destination)) if not value]
     if missing:
         return _needs("search_flights", missing, original)
+    err, resolved = _resolve_tool_dates(
+        tool="search_flights",
+        role="flight",
+        original=original,
+        state=state,
+        start_spec=args.get("departure_when"),
+        end_spec=args.get("return_when"),
+        start_absolute=args.get("departure_date"),
+        end_absolute=args.get("return_date"),
+        duration_days=args.get("duration_days"),
+        required_start=True,
+    )
+    if err:
+        return err
+    departure = resolved["start"].isoformat()
+    returning = resolved["end"].isoformat() if resolved["end"] else None
 
     def _codes(label: str) -> list[str]:
         token = label.strip().upper()
@@ -408,15 +542,16 @@ def run_search_flights(args: dict, state: dict) -> dict:
             "tool": "search_flights",
             "message": "Could not resolve airports for the requested cities.",
             "flights": [],
+            "requires_follow_up": False,
         }
     language = args.get("language") or ctx.get("language") or "zh"
     query = {
-        "trip": "round_trip" if args.get("return_date") else "one_way",
+        "trip": "round_trip" if returning else "one_way",
         "from_airport": from_codes[0],
         "from_airports": from_codes,
         "to_airports": to_codes,
-        "departure_date": str(departure)[:10],
-        "return_date": str(args["return_date"])[:10] if args.get("return_date") else None,
+        "departure_date": departure,
+        "return_date": returning,
         "passengers": int(args.get("passengers") or ctx.get("travelers") or 1),
         "seat_classes": args.get("seat_class") or prefs.get("seat_class") or "economy",
         "is_multi_destination": len(to_codes) > 1,
@@ -449,7 +584,7 @@ def run_search_flights(args: dict, state: dict) -> dict:
         "flights": flights,
         "message": searched.get("error_message"),
         "requires_follow_up": False,
-        "trip_context_patch": _trip_patch_from_flight(original),
+        "trip_context_patch": _trip_patch_from_flight(original, departure, returning),
         "preference_patch": {"direct_only": True} if original.get("direct_only") is True else {},
     }
 
@@ -466,24 +601,33 @@ def run_search_hotels(args: dict, state: dict) -> dict:
     if not args.get("check_out"):
         args["check_out"] = ctx.get("end_date") or ctx.get("return_date")
     destination = (args.get("destination") or "").strip()
-    missing = [
-        name
-        for name, value in (
-            ("destination", destination),
-            ("check_in", args.get("check_in")),
-            ("check_out", args.get("check_out")),
-        )
-        if not value
-    ]
-    if missing:
-        return _needs("search_hotels", missing, original)
+    if not destination:
+        return _needs("search_hotels", ["destination"], original)
+    err, resolved = _resolve_tool_dates(
+        tool="search_hotels",
+        role="hotel",
+        original=original,
+        state=state,
+        start_spec=args.get("check_in_when"),
+        end_spec=args.get("check_out_when"),
+        start_absolute=args.get("check_in"),
+        end_absolute=args.get("check_out"),
+        duration_nights=args.get("duration_nights"),
+        required_start=True,
+    )
+    if err:
+        return err
+    if not resolved["end"]:
+        return _needs("search_hotels", ["check_out"], original, message="Missing check-out date or duration_nights.")
+    check_in = resolved["start"].isoformat()
+    check_out = resolved["end"].isoformat()
     language = args.get("language") or ctx.get("language") or "zh"
     brief = {
         "destination": destination,
-        "start_date": str(args["check_in"])[:10],
-        "end_date": str(args["check_out"])[:10],
-        "check_in": str(args["check_in"])[:10],
-        "check_out": str(args["check_out"])[:10],
+        "start_date": check_in,
+        "end_date": check_out,
+        "check_in": check_in,
+        "check_out": check_out,
         "travelers": int(args.get("travelers") or 1),
         "hotel_rooms": int(args.get("rooms") or prefs.get("rooms") or 1),
         "hotel_area": args.get("area") or prefs.get("hotel_area"),
@@ -499,7 +643,7 @@ def run_search_hotels(args: dict, state: dict) -> dict:
         "tool": "search_hotels",
         "hotels": hotels,
         "requires_follow_up": False,
-        "trip_context_patch": _trip_patch_from_hotel(original),
+        "trip_context_patch": _trip_patch_from_hotel(original, check_in, check_out),
         "preference_patch": {"hotel_area": original["area"]} if original.get("area") else {},
     }
 
@@ -511,12 +655,35 @@ def run_record_trip(args: dict, state: dict) -> dict:
         original,
         "origin",
         "destination",
-        "start_date",
-        "end_date",
         "travelers",
         "days",
         "language",
     )
+    has_temporal = any(
+        original.get(key) not in (None, "", {})
+        for key in ("start_when", "end_when", "start_date", "end_date", "duration_days")
+    )
+    if has_temporal:
+        err, resolved = _resolve_tool_dates(
+            tool="record_trip",
+            role="trip",
+            original=original,
+            state=state,
+            start_spec=original.get("start_when"),
+            end_spec=original.get("end_when"),
+            start_absolute=original.get("start_date"),
+            end_absolute=original.get("end_date"),
+            duration_days=original.get("duration_days") or original.get("days"),
+            required_start=True,
+        )
+        if err:
+            return err
+        if resolved["start"]:
+            patch["start_date"] = resolved["start"].isoformat()
+        if resolved["end"]:
+            patch["end_date"] = resolved["end"].isoformat()
+        if resolved["start"] and resolved["end"] and "days" not in patch:
+            patch["days"] = (resolved["end"] - resolved["start"]).days + 1
     if patch.get("origin"):
         patch["departure_city"] = patch["origin"]
     preferences = _explicit(original, "interests", "pace", "hotel_area", "direct_only", "seat_class")
@@ -594,6 +761,8 @@ def execute_tool_calls(calls: list[dict], state: dict) -> list[dict]:
                 "trip_context": dict(state.get("trip_context") or {}),
                 "user_preferences": dict(state.get("user_preferences") or {}),
                 "result_store": dict(state.get("result_store") or {}),
+                "time_context": dict(state.get("time_context") or {}),
+                "user_context": dict(state.get("user_context") or {}),
                 "progress_id": state.get("progress_id"),
                 "user_input": state.get("user_input"),
             }

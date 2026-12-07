@@ -24,6 +24,12 @@ logger = logging.getLogger(__name__)
 
 _SYSTEM = """You are SmartFlight, a travel assistant for itineraries, flights, hotels, and scenic lookups.
 Use the conversation, persisted trip facts, and tool results. Reply in the user's language.
+The time_context block is the authoritative current clock for this turn. Use it for every relative date.
+Never invent a year or calendar date from memory. Never treat saved trip dates or tool quote timestamps as "today".
+When the user gives a relative time (weekday, tomorrow, next week, next month, postpone by N days), fill the structured *_when fields and duration_days / duration_nights. Let the server compute YYYY-MM-DD.
+Use absolute YYYY-MM-DD fields only when the user named a calendar date, or after a previous tool already resolved that date.
+Anchor relative expressions to today unless the user is clearly referring to the saved trip or a prior result; then set relative_to_existing_date.
+If two readings would change the query and you cannot tell which one, ask a short clarification instead of calling the tool.
 Call a tool only when the latest user message asks for that task or a refresh of it.
 plan_itinerary does not search flights or hotels.
 search_flights does not plan an itinerary or search hotels.
@@ -98,14 +104,59 @@ def _append_user(messages: list, user_input: str) -> list:
 def _context_block(state: dict, context: dict, preferences: dict) -> str:
     store = state.get("result_store") if isinstance(state.get("result_store"), dict) else {}
     known = [key for key in ("flights", "hotels", "itinerary", "attractions") if store.get(key)]
+    time_context = state.get("time_context") if isinstance(state.get("time_context"), dict) else {}
     return (
-        "trip_context="
+        "time_context="
+        + json.dumps(time_context, ensure_ascii=False, default=str)
+        + "\ntrip_context="
         + json.dumps(context, ensure_ascii=False, default=str)
         + "\nuser_preferences="
         + json.dumps(preferences, ensure_ascii=False, default=str)
         + "\nstored_result_kinds="
         + json.dumps(known, ensure_ascii=False)
+        + "\nweekday_index: 0=Monday .. 6=Sunday"
     )
+
+
+def _ensure_time_context(state: dict, *, refresh: bool) -> dict:
+    existing = state.get("time_context") if isinstance(state.get("time_context"), dict) else None
+    if not refresh and existing and existing.get("current_date"):
+        return dict(existing)
+    from smartflight.services.temporal import build_time_context
+
+    language = None
+    context = state.get("trip_context") if isinstance(state.get("trip_context"), dict) else {}
+    if context.get("language"):
+        language = context.get("language")
+    return build_time_context(
+        user_context=state.get("user_context") if isinstance(state.get("user_context"), dict) else {},
+        language=language,
+    )
+
+
+def _reminder_location(state: dict) -> str:
+    user_context = state.get("user_context") if isinstance(state.get("user_context"), dict) else {}
+    return str(user_context.get("location") or user_context.get("city") or "").strip()
+
+
+def _messages_with_reminder(messages: list, time_context: dict, state: dict) -> list[dict]:
+    """Insert DeepSeek latest_reminder immediately before the latest user message."""
+    from smartflight.services.temporal import reminder_content
+
+    if not messages:
+        return messages
+    last_user = None
+    for index in range(len(messages) - 1, -1, -1):
+        if messages[index].get("role") == "user":
+            last_user = index
+            break
+    if last_user is None:
+        return messages
+    reminder = {
+        "role": "latest_reminder",
+        "content": reminder_content(time_context, location=_reminder_location(state)),
+    }
+    return [*messages[:last_user], reminder, *messages[last_user:]]
 
 
 def _tool_results_need_follow_up(messages: list) -> bool:
@@ -137,10 +188,12 @@ def _llm_messages(state: dict, messages: list, context: dict, preferences: dict)
         if message.get("tool_call_id"):
             item["tool_call_id"] = message["tool_call_id"]
         trimmed.append(item)
+    time_context = state.get("time_context") if isinstance(state.get("time_context"), dict) else {}
+    with_reminder = _messages_with_reminder(trimmed, time_context, state)
     return [
         {"role": "system", "content": _SYSTEM},
         {"role": "system", "content": _context_block(state, context, preferences)},
-        *trimmed,
+        *with_reminder,
     ]
 
 
@@ -150,9 +203,11 @@ def reason_node(state: AgentState) -> dict:
     followup = bool(messages) and messages[-1].get("role") == "tool"
     if followup:
         rounds = int(state.get("tool_rounds") or 0)
+        time_context = _ensure_time_context(state, refresh=False)
     else:
         messages = _append_user(messages, state.get("user_input") or "")
         rounds = 0
+        time_context = _ensure_time_context(state, refresh=True)
     emit_progress(
         state.get("progress_id"),
         "checking_intent",
@@ -162,6 +217,7 @@ def reason_node(state: AgentState) -> dict:
         "messages": messages,
         "trip_context": context,
         "user_preferences": preferences,
+        "time_context": time_context,
         "tool_rounds": rounds,
         "history_migrated": True if imported_history or state.get("messages") or state.get("history_migrated") else False,
     }
@@ -331,6 +387,10 @@ def tools_node(state: AgentState) -> dict:
             "status": result.get("status"),
             "arguments": arguments,
         }
+        if result.get("message"):
+            record["message"] = result.get("message")
+        if result.get("missing"):
+            record["missing"] = result.get("missing")
         if tool == "search_flights":
             flights = _tagged_cards(list(result.get("flights") or []), call.get("id"), result.get("flight_query"))
             record["flights"] = flights

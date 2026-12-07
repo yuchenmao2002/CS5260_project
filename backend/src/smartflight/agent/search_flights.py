@@ -203,7 +203,13 @@ def _get_flights_with_retry(
     delay: float = 1.0,
     progress_id: str | None = None,
 ):
+    """Return a FlightFetch. Live keeps the existing retry. Other sources do not retry."""
+    from smartflight.services.quote_source import FlightFetch, get_quote_provider
     from smartflight.services.retry_ops import run_with_visible_retries
+
+    provider = get_quote_provider()
+    if provider.name != "live":
+        return provider.fetch_flights(query)
 
     result, error, _attempts = run_with_visible_retries(
         lambda: get_flights(query),
@@ -221,7 +227,83 @@ def _get_flights_with_retry(
             error,
         )
         raise error
-    return result
+    flights = list(result or [])
+    if flights and getattr(settings, "QUOTE_REPLAY_RECORD", False):
+        from smartflight.services.quote_source import _flight_query_view, _public_flight, record_replay
+
+        record_replay(
+            "flights",
+            _flight_query_view(query),
+            {"flights": [_public_flight(item) for item in flights]},
+            datetime.now(timezone.utc).isoformat(),
+        )
+    return FlightFetch(source="live", flights=flights)
+
+
+def _choices_from_flight_fetch(page, *, trip: str, from_airport: str, to_airport: str, departure_date: str, return_date: str | None, currency: str) -> list[FlightInformation]:
+    from smartflight.services.quote_source import failure_flight_card, label_flight_choice
+
+    view = page.query or {
+        "legs": [
+            {"origin": from_airport, "destination": to_airport, "date": departure_date},
+            *([{"origin": to_airport, "destination": from_airport, "date": return_date}] if return_date else []),
+        ],
+        "currency": currency,
+    }
+    if page.source != "live" and (page.failure or not page.flights):
+        return [failure_flight_card(view, page.source, page.failure or "empty")]
+    choices: list[FlightInformation] = []
+    for result in page.flights or []:
+        outbound_flights = result.flights or []
+        if not outbound_flights:
+            continue
+        try:
+            price = float(result.price)
+        except (TypeError, ValueError):
+            continue
+        if price <= 0:
+            continue
+        choice = {
+            "trip": trip,
+            "from_airport": from_airport,
+            "to_airport": to_airport,
+            "outbound_origin": from_airport,
+            "outbound_destination": to_airport,
+            "return_origin": to_airport if return_date else None,
+            "return_destination": from_airport if return_date else None,
+            "departure_date": departure_date,
+            "return_date": return_date,
+            "booking_url": None,
+            "outbound_selection_handle": None,
+            "selected_leg": None,
+            "selected_itinerary": None,
+            "is_direct": len(outbound_flights) == 1,
+            "airlines": list(result.airlines),
+            "price": price,
+            "price_2": None,
+            "currency": currency,
+            "priceBasis": "per_person",
+            "duration": _wall_clock_minutes(outbound_flights),
+            "duration_flight_only": sum(int(f.duration or 0) for f in outbound_flights),
+            "flights": outbound_flights,
+            "is_direct_2": None,
+            "airlines_2": None,
+            "duration_2": None,
+            "flights_2": None,
+            "evidence": {
+                "source": page.source,
+                "currency_requested": currency,
+                "raw_price": result.price,
+                "segments": _segment_evidence(outbound_flights),
+                "collected_at": page.collected_at,
+            },
+        }
+        if page.source != "live":
+            label_flight_choice(choice, page.source)
+        choices.append(choice)
+    if page.source != "live" and not choices:
+        return [failure_flight_card(view, page.source, "missing_price")]
+    return choices
 
 
 def _get_seat(seat_class: str) -> str:
@@ -317,7 +399,26 @@ def _search_one_way_route(
         currency=currency,
     )
 
-    results = _get_flights_with_retry(query, route_label, progress_id=progress_id) or []
+    page = _get_flights_with_retry(query, route_label, progress_id=progress_id)
+    if page.source != "live":
+        flight_choices = _choices_from_flight_fetch(
+            page,
+            trip="one_way",
+            from_airport=from_airport,
+            to_airport=to_airport,
+            departure_date=departure_date,
+            return_date=None,
+            currency=currency,
+        )
+        logger.info(
+            "Completed one-way route search: %s, results=%d, source=%s, elapsed=%.2fs",
+            route_label,
+            len(flight_choices),
+            page.source,
+            perf_counter() - started_at,
+        )
+        return flight_choices
+    results = page.flights or []
     flight_choices: list[FlightInformation] = []
 
     for result in results:
@@ -480,7 +581,18 @@ def _search_round_trip_route(
         currency=currency,
     )
 
-    step1_results = _get_flights_with_retry(step1_query, route_label, progress_id=progress_id) or []
+    step1_page = _get_flights_with_retry(step1_query, route_label, progress_id=progress_id)
+    if step1_page.source != "live":
+        return _choices_from_flight_fetch(
+            step1_page,
+            trip="round_trip",
+            from_airport=from_airport,
+            to_airport=to_airport,
+            departure_date=departure_date,
+            return_date=return_date,
+            currency=currency,
+        )
+    step1_results = step1_page.flights or []
     if not step1_results:
         logger.info(
             "Completed round-trip route search: %s, outbound_options=0, combinations=0, elapsed=%.2fs",
@@ -516,11 +628,12 @@ def _search_round_trip_route(
         )
 
         try:
-            step2_results = _get_flights_with_retry(
+            step2_page = _get_flights_with_retry(
                 step2_query,
                 f"{route_label} [selected outbound]",
                 progress_id=progress_id,
-            ) or []
+            )
+            step2_results = step2_page.flights or []
         except Exception:
             logger.warning(
                 "Return-flight follow-up failed; skipping outbound option",
@@ -742,6 +855,8 @@ def _persist_live_flight_quotes(flight_query: FlightQuery, choices: list[FlightI
     from smartflight.services.quote_store import save_flight_quote
 
     for choice in choices:
+        if choice.get("quoteProvider") not in {None, "live"}:
+            continue
         if choice.get("quoteStatus") not in {None, "quoted", "live_quote"}:
             continue
         price = float(choice.get("price") or 0)
@@ -835,6 +950,8 @@ def _maybe_attach_playwright_flight_compare(
     flight_choices: list[FlightInformation],
 ) -> None:
     """Shadow Playwright scrape for comparison; does not replace the API primary source."""
+    if getattr(settings, "QUOTE_PROVIDER", "live") != "live":
+        return
     if not getattr(settings, "BROWSER_QUOTE_ENABLED", False):
         return
     if not getattr(settings, "BROWSER_QUOTE_FLIGHTS_COMPARE", False):
@@ -952,6 +1069,8 @@ def search_flights_node(state: AgentState) -> AgentState:
             }
 
         for choice in flight_choices:
+            if choice.get("quoteProvider") not in {None, "live"}:
+                continue
             choice["dataMode"] = "live_flight_quote"
             choice["quoteStatus"] = "live_quote"
             choice["priceSource"] = "live_quote"

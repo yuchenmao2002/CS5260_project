@@ -17,18 +17,45 @@ logger = logging.getLogger(__name__)
 def search_hotels(brief: dict) -> list[dict]:
     """One accommodation card. Never invent prices via LLM or city preset tables."""
     sync_trip_dates(brief)
+    from smartflight.services.quote_source import failure_hotel_card, get_quote_provider
+
+    provider = get_quote_provider()
+    if provider.name != "live":
+        page = provider.fetch_hotels(brief)
+        if page.failure:
+            return [failure_hotel_card(page.query, provider.name, page.failure)]
+        if page.hotels:
+            return page.hotels
+        return [failure_hotel_card(page.query, provider.name, "empty")]
     if getattr(settings, "BROWSER_QUOTE_ENABLED", True) and getattr(
         settings, "BROWSER_QUOTE_HOTELS_ENABLED", True
     ):
         live_pw = _try_playwright_hotel_quote(brief)
         if live_pw:
+            _record_hotel_replay(brief, live_pw)
             return [live_pw]
     live = _try_live_hotel_quote(brief)
     if live:
+        _record_hotel_replay(brief, live)
         return [live]
     card = hotel_reference_card(brief)
     card.setdefault("searchedAt", datetime.now(timezone.utc).isoformat())
     return [card]
+
+
+def _record_hotel_replay(brief: dict, card: dict) -> None:
+    if not getattr(settings, "QUOTE_REPLAY_RECORD", False):
+        return
+    if card.get("quoteStatus") not in {"live_quote", "quoted"}:
+        return
+    from smartflight.services.quote_source import _hotel_query, record_replay
+
+    record_replay(
+        "hotels",
+        _hotel_query(brief),
+        {"hotels": [card]},
+        card.get("searchedAt") or datetime.now(timezone.utc).isoformat(),
+    )
 
 
 def _brief_query(brief: dict) -> dict:

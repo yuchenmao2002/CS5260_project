@@ -160,7 +160,9 @@ function FlightSearchEntryCard({
       <div className="flight-search-entry-body">
         <div className="flight-search-entry-copy">
           <span className="flight-search-entry-badge">
-            {flight.quoteStatus === 'historical_reference' || flight.dataMode === 'flight_historical_reference'
+            {flight.dataMode === 'mock' || flight.quoteStatus === 'mock' || flight.priceSource === 'mock'
+              ? '模拟报价（非真实采集）'
+              : flight.quoteStatus === 'historical_reference' || flight.dataMode === 'flight_historical_reference'
               ? '历史核实报价（非本轮实时）'
               : hasBudget
                 ? '历史参考价'
@@ -186,7 +188,9 @@ function FlightSearchEntryCard({
             ) : null}
           </p>
           <p className="flight-search-entry-note">
-            {flight.quoteStatus === 'historical_reference' || hasBudget
+            {flight.dataMode === 'mock' || flight.quoteStatus === 'mock' || flight.priceSource === 'mock'
+              ? '模拟数据源返回的结果，不是 Google 实时报价，也不会写入历史报价库。'
+              : flight.quoteStatus === 'historical_reference' || hasBudget
               ? `可追溯历史报价（来源：${source}；样本 ${flight.sampleCount ?? '—'}）。非本轮实时报价；搜索入口不计入真实航班。`
               : '暂无可靠报价，不会用估算数字填补。可打开 Google Flights 查询。'}
           </p>
@@ -251,6 +255,9 @@ export function FlightCard({ flight, isBooking = false, onBook }: FlightCardProp
           })}
         </div>
         <div className="flight-price-action">
+          {flight.dataMode === 'mock' || flight.quoteStatus === 'mock' || flight.priceSource === 'mock' ? (
+            <span className="flight-search-entry-badge">模拟报价</span>
+          ) : null}
           <span className="price">
             {flight.currency || 'SGD'} {flight.price}
           </span>

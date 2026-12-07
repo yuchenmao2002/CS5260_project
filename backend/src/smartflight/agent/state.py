@@ -72,6 +72,9 @@ class AgentState(TypedDict, total=False):
     progress_id: Optional[str]
     user_input: str
     user_context: dict
+    # Per user-turn clock snapshot. Reason and Tools in the same turn share it.
+    # Never treat checkpoint trip dates as the system clock.
+    time_context: dict
     tool_rounds: int
     executed_calls: list
     history_migrated: bool

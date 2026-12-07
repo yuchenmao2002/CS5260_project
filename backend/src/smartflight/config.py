@@ -121,6 +121,17 @@ class Settings:
         self.BROWSER_QUOTE_CACHE_TTL_S: float = _float_env(
             "BROWSER_QUOTE_CACHE_TTL_S", 120.0
         )
+        # Quote data source. live is the only production default.
+        # mock and replay are for tests and offline demos; they are never a live-failure fallback.
+        provider = (os.getenv("QUOTE_PROVIDER") or "live").strip().lower()
+        self.QUOTE_PROVIDER: str = provider if provider in {"live", "replay", "mock"} else "live"
+        self.QUOTE_MOCK_SEED: int = int(os.getenv("QUOTE_MOCK_SEED", "0"))
+        self.QUOTE_MOCK_SCENARIO: str = (os.getenv("QUOTE_MOCK_SCENARIO") or "success").strip().lower()
+        replay_dir = os.getenv("QUOTE_REPLAY_DIR")
+        self.QUOTE_REPLAY_DIR: str | None = replay_dir if replay_dir else None
+        self.QUOTE_REPLAY_RECORD: bool = _bool_env("QUOTE_REPLAY_RECORD", False)
+        # Application timezone for relative date resolution when the client omits one.
+        self.APP_TIMEZONE: str = (os.getenv("APP_TIMEZONE") or "Asia/Singapore").strip() or "Asia/Singapore"
 
 
     @property
