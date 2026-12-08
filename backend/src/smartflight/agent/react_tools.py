@@ -235,6 +235,64 @@ for _spec in TOOL_SCHEMAS:
     )
 
 
+def get_tool_schemas() -> list[dict]:
+    """Return tool schemas; E1+ uses shorter descriptions and refreshed temporal schema."""
+    from copy import deepcopy
+
+    from smartflight.agent.v4_context import stage_level
+    from smartflight.services import temporal as temporal_mod
+
+    schemas = deepcopy(TOOL_SCHEMAS)
+    if stage_level() < 1:
+        return schemas
+
+    temporal = temporal_mod._temporal_schema()
+    short_date = "YYYY-MM-DD if user named a calendar date; else prefer *_when."
+    short_tool_desc = {
+        "plan_itinerary": "Day-by-day itinerary only. Call when user asks to plan/revise itinerary.",
+        "search_flights": "Flight search only. Use departure + duration_days (not stored return as source of truth).",
+        "search_hotels": "Hotel search only. Use check_in + duration_nights.",
+        "query_attractions": "Scenic/5A lookup only. Does not plan itinerary.",
+        "record_trip": "Save trip facts or lasting prefs when user is not asking to search/plan.",
+    }
+    for spec in schemas:
+        fn = spec["function"]
+        name = fn.get("name")
+        if name in short_tool_desc:
+            fn["description"] = short_tool_desc[name]
+        props = fn["parameters"]["properties"]
+        for key, val in list(props.items()):
+            if key.endswith("_when") and isinstance(val, dict):
+                props[key] = {**temporal, **({} if "description" not in val else {"description": val.get("description")})}
+                # Prefer shared slim temporal object
+                props[key] = deepcopy(temporal)
+            if key in {"departure_date", "start_date", "check_in", "return_date", "end_date", "check_out"} and isinstance(
+                val, dict
+            ):
+                props[key]["description"] = short_date
+            if key in {"update_trip", "save_preference"} and isinstance(val, dict):
+                props[key]["description"] = (
+                    "True only for real trip edits."
+                    if key == "update_trip"
+                    else "True only for lasting preference."
+                )
+            if key in {"days", "duration_days", "duration_nights"} and isinstance(val, dict):
+                props[key]["description"] = (
+                    "Inclusive play days."
+                    if key != "duration_nights"
+                    else "Nights stayed."
+                )
+            if key == "direct_only" and isinstance(val, dict):
+                props[key]["description"] = "Nonstop only."
+            if key == "max_stops" and isinstance(val, dict):
+                props[key]["description"] = "Max stops/leg; 0=direct; null clears."
+            if key == "hotel_min_stars" and isinstance(val, dict):
+                props[key]["description"] = "Official star minimum (not guest rating)."
+            if key == "hotel_budget_per_night" and isinstance(val, dict):
+                props[key]["description"] = "Max nightly price; null clears."
+    return schemas
+
+
 def _present(item: dict, *keys: str) -> dict:
     kept = {}
     for key in keys:
@@ -590,7 +648,9 @@ def run_plan_itinerary(args: dict, state: dict) -> dict:
     duration = _resolve_duration_days(original, ctx)
     has_start = _explicit_provided(original, "start_when", "start_date") or bool(args.get("start_date"))
     start = end = None
-    if has_start or duration is not None or _explicit_provided(original, "end_date", "end_when"):
+    # Duration-only requests (e.g. "黄山玩3天，只要行程") should still produce a
+    # Day-1..N plan. Absolute calendar dates are optional for itinerary drafting.
+    if has_start or _explicit_provided(original, "end_date", "end_when"):
         err, resolved = _resolve_tool_dates(
             tool="plan_itinerary",
             role="trip",
@@ -601,7 +661,7 @@ def run_plan_itinerary(args: dict, state: dict) -> dict:
             start_absolute=original.get("start_date") or args.get("start_date"),
             end_absolute=original.get("end_date") if _explicit_provided(original, "end_date") else None,
             duration_days=duration,
-            required_start=bool(has_start or duration is not None),
+            required_start=True,
         )
         if err:
             return err
@@ -1009,6 +1069,9 @@ _RUNNERS = {
 
 def execute_tool_calls(calls: list[dict], state: dict) -> list[dict]:
     """Run a batch in parallel. Identical signatures in this turn are not executed twice."""
+    from concurrent.futures import as_completed
+    from contextvars import copy_context
+
     seen = set(state.get("executed_calls") or [])
     prepared: list[tuple[int, dict, str, bool]] = []
     for index, call in enumerate(calls):
@@ -1055,8 +1118,13 @@ def execute_tool_calls(calls: list[dict], state: dict) -> list[dict]:
         return index, payload
 
     ordered: list[dict | None] = [None] * len(prepared)
+    # Propagate Trace ContextVar into worker threads so internal LLM usage is recorded.
+    # One Context copy per worker: a single Context must not be entered by
+    # multiple threads at once (RuntimeError: already entered).
     with ThreadPoolExecutor(max_workers=max(1, len(prepared))) as pool:
-        for index, payload in pool.map(_one, prepared):
+        futures = {pool.submit(copy_context().run, _one, item): item[0] for item in prepared}
+        for fut in as_completed(futures):
+            index, payload = fut.result()
             ordered[index] = payload
     state_executed = list(seen)
     for payload in ordered:

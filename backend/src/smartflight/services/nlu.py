@@ -5,9 +5,13 @@ import logging
 import re
 from uuid import uuid4
 
-from smartflight.agent.agent import graph
+from smartflight.agent.runtime import get_graph
 from smartflight.config import settings
 from smartflight.services.progress import ProgressCancelledError
+from smartflight.services.thread_lock import lock_for
+
+# Compatibility alias: tests and callers may still patch `nlu.graph`.
+graph = None
 from smartflight.services.trip_discussion import (
     advance_trip_discussion,
     detect_trip_flags,
@@ -134,8 +138,12 @@ def _build_input_state(
     }
 
 
+def _active_graph():
+    return graph if graph is not None else get_graph()
+
+
 def _get_previous_state(session_id: str) -> dict:
-    snapshot = graph.get_state({"configurable": {"thread_id": session_id}})
+    snapshot = _active_graph().get_state({"configurable": {"thread_id": session_id}})
     values = getattr(snapshot, "values", None)
     return values if isinstance(values, dict) else {}
 
@@ -181,7 +189,7 @@ def _append_history(result: dict, previous_history: list[dict], max_turns: int =
 
 def _persist_fallback_result(result: dict, session_id: str) -> None:
     try:
-        graph.update_state({"configurable": {"thread_id": session_id}}, result)
+        _active_graph().update_state({"configurable": {"thread_id": session_id}}, result)
     except Exception:
         logger.warning(
             "Fallback parser state persistence failed",
@@ -1022,50 +1030,55 @@ def run_flight_search(
     Run the full flight agent pipeline and return the graph state.
     """
     resolved_session_id = _resolve_session_id(session_id)
+    lock = lock_for(resolved_session_id)
 
-    try:
-        if not settings.llm_enabled:
-            logger.info(
-                "DeepSeek disabled; using fallback parser",
-                extra={"session_id": resolved_session_id},
+    with lock:
+        try:
+            if not settings.llm_enabled:
+                logger.info(
+                    "DeepSeek disabled; using fallback parser",
+                    extra={"session_id": resolved_session_id},
+                )
+                raise ValueError("DEEPSEEK_API_KEY not set")
+
+            from smartflight.services.privacy import scrub_user_text
+
+            safe_message, _ = scrub_user_text(message)
+            logger.info("DeepSeek extraction started", extra={"session_id": resolved_session_id})
+            thread_config = {"configurable": {"thread_id": resolved_session_id}}
+            result = _active_graph().invoke(
+                {
+                    "user_input": safe_message,
+                    "session_id": resolved_session_id,
+                    "progress_id": progress_id,
+                    "user_context": user_context or {},
+                },
+                config=thread_config,
             )
-            raise ValueError("DEEPSEEK_API_KEY not set")
-
-        logger.info("DeepSeek extraction started", extra={"session_id": resolved_session_id})
-        thread_config = {"configurable": {"thread_id": resolved_session_id}}
-        result = graph.invoke(
-            {
-                "user_input": message,
+            logger.info(
+                "DeepSeek extraction completed",
+                extra={
+                    "session_id": resolved_session_id,
+                    "flights_count": len(result.get("flight_choices") or []),
+                },
+            )
+            return result
+        except ProgressCancelledError:
+            raise
+        except Exception as e:
+            logger.exception("ReAct turn failed")
+            return {
                 "session_id": resolved_session_id,
                 "progress_id": progress_id,
-                "user_context": user_context or {},
-            },
-            config=thread_config,
-        )
-        logger.info(
-            "DeepSeek extraction completed",
-            extra={
-                "session_id": resolved_session_id,
-                "flights_count": len(result.get("flight_choices") or []),
-            },
-        )
-        return result
-    except ProgressCancelledError:
-        raise
-    except Exception as e:
-        logger.exception("ReAct turn failed")
-        return {
-            "session_id": resolved_session_id,
-            "progress_id": progress_id,
-            "user_input": message,
-            "messages": [{"role": "assistant", "content": "This turn failed before a reliable answer was ready."}],
-            "result_store": {"this_turn": {}},
-            "error_message": str(e),
-            "flight_choices": None,
-            "hotel_choices": None,
-            "itinerary_plan": None,
-            "attraction_choices": None,
-        }
+                "user_input": message,
+                "messages": [{"role": "assistant", "content": "This turn failed before a reliable answer was ready."}],
+                "result_store": {"this_turn": {}},
+                "error_message": str(e),
+                "flight_choices": None,
+                "hotel_choices": None,
+                "itinerary_plan": None,
+                "attraction_choices": None,
+            }
 
 
 def parse_flight_intent(message: str) -> dict:

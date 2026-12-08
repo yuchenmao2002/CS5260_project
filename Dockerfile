@@ -37,7 +37,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PORT=8080 \
     FLIGHTS_SEARCH_REPO=/app/flights-search \
     PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
-    PLAYWRIGHT_SKIP_BROWSER_GC=1
+    PLAYWRIGHT_SKIP_BROWSER_GC=1 \
+    SMARTFLIGHT_DATA_DIR=/data
 
 WORKDIR /app
 
@@ -47,7 +48,10 @@ COPY flights-search/src ./flights-search/src
 COPY --from=frontend-builder /app/frontend/dist ./frontend/dist
 
 RUN python -m playwright install-deps chromium \
-    && python -m playwright install chromium
+    && python -m playwright install chromium \
+    && mkdir -p /data
+
+VOLUME ["/data"]
 
 EXPOSE 8080
 

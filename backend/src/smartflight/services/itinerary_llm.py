@@ -81,27 +81,28 @@ def generate_llm_itinerary(
         "travelers": brief.get("travelers"),
     }
     history_lines = []
-    for turn in (history or [])[-8:]:
+    # E2+: only recent user lines — avoid full chat + long assistant dumps.
+    try:
+        from smartflight.agent.v4_context import stage_level
+
+        hist_n = 2 if stage_level() >= 2 else 8
+        include_assistant = stage_level() < 2
+    except Exception:
+        hist_n = 8
+        include_assistant = True
+    for turn in (history or [])[-hist_n:]:
         u = turn.get("user_input")
         a = turn.get("assistant_reply")
         if u:
             history_lines.append(f"User: {u}")
-        if a:
+        if include_assistant and a:
             history_lines.append(f"Assistant: {str(a)[:300]}")
 
     system = (
         "You are SmartFlight's itinerary planner. Produce a structured day-by-day plan.\n"
-        "Use conversation history, trip constraints, and local attraction facts provided.\n"
-        "Do NOT call or invent live web search. Do NOT invent exact ticket prices, "
-        "remaining tickets, boat schedules, or guaranteed opening hours — say travelers should confirm before the trip.\n"
-        "Each morning/afternoon/evening must be a concrete activity description "
-        "(what to do), not a blank or a repeated bare scenic title alone.\n"
-        "A parent scenic area may host multiple different activities across slots/days.\n"
-        "Self-check consistency: day order, local transport between slots, lodging area, "
-        "and return/departure day should fit the trip dates without contradictions.\n"
-        "Respect must-include / exclude / max distinct parent scenic count when given.\n"
-        "Write in the user's language.\n"
-        f"Generate exactly {day_count} days.\n"
+        "Use trip constraints and attraction facts provided. No live web inventing of prices/hours.\n"
+        "Each morning/afternoon/evening must be a concrete activity. Write in the user language.\n"
+        f"Generate exactly {day_count} days. Respect must-include/exclude/count caps when given.\n"
     )
     user = {
         "user_input": user_input,
@@ -118,14 +119,31 @@ def generate_llm_itinerary(
         "language": language,
     }
     try:
+        from time import perf_counter
+
+        from smartflight.services import trace as trace_svc
+
         client = get_llm_client()
+        model_name = chat_model()
+        started = perf_counter()
+        trace_svc.emit("llm_started", status="running", model=model_name, scope="internal")
         response = client.beta.chat.completions.parse(
-            model=chat_model(),
+            model=model_name,
             messages=[
                 {"role": "system", "content": system},
                 {"role": "user", "content": str(user)},
             ],
             response_format=LlmItinerary,
+        )
+        usage = getattr(response, "usage", None)
+        trace_svc.emit(
+            "llm_completed",
+            status="success",
+            model=model_name,
+            scope="internal",
+            duration_ms=round((perf_counter() - started) * 1000, 1),
+            input_tokens=getattr(usage, "prompt_tokens", None) if usage else None,
+            output_tokens=getattr(usage, "completion_tokens", None) if usage else None,
         )
         parsed = response.choices[0].message.parsed
         if parsed is None:

@@ -52,6 +52,7 @@ export interface BookingUrlResponse {
 export interface ChatRequest {
   message: string
   session_id?: string
+  conversation_id?: string
   context?: {
     timeZone?: string
     location?: string
@@ -66,7 +67,58 @@ export interface ChatRequest {
       pace?: string
     }
     userId?: string
+    conversationId?: string
+    attachPreferences?: boolean
   }
+}
+
+export interface TraceEvent {
+  trace_id?: string
+  conversation_id?: string
+  turn_id?: string
+  event_type: string
+  timestamp?: string
+  duration_ms?: number | null
+  status?: string | null
+  tool_name?: string
+  tool_call_id?: string
+  tool_round?: number
+  effective_arguments?: Record<string, unknown>
+  result_count?: number
+  result_status?: string
+  provider?: string | null
+  quote_source?: string | null
+  error_code?: string | null
+  model?: string
+  scope?: string
+  input_tokens?: number | null
+  output_tokens?: number | null
+  tool_call_count?: number
+  tool_names?: string[]
+  batch_size?: number
+}
+
+export interface ExecutionTrace {
+  trace_id?: string
+  turn_id?: string
+  conversation_id?: string
+  status?: string
+  duration_ms?: number
+  llm_calls?: number
+  internal_llm_calls?: number
+  tool_calls?: number
+  tool_batches?: number
+  events?: TraceEvent[]
+}
+
+export interface ConversationSummary {
+  id: string
+  profileId: string
+  threadId: string
+  title: string
+  createdAt: string
+  updatedAt: string
+  archivedAt?: string | null
 }
 
 export interface FilterTag {
@@ -178,6 +230,8 @@ export interface ChatResponse {
   intent?: Record<string, unknown>
   taskId?: string | null
   briefVersion?: string | null
+  conversationId?: string | null
+  executionTrace?: ExecutionTrace | null
 }
 
 export type ChatProgressStage =

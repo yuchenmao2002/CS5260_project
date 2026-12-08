@@ -1,5 +1,6 @@
 """SmartFlight API - FastAPI backend."""
 import logging
+from contextlib import asynccontextmanager
 from pathlib import Path
 from time import perf_counter
 from uuid import uuid4
@@ -10,8 +11,10 @@ from fastapi.staticfiles import StaticFiles
 
 from smartflight.config import settings
 from smartflight.logging_config import clear_request_context, configure_logging, set_request_context
-from smartflight.routers import chat
+from smartflight.routers import chat, conversations, profiles
 from smartflight.services.alert_worker import start_alert_worker, stop_alert_worker
+from smartflight.services import app_store
+from smartflight.agent.runtime import close_sqlite_graph, init_sqlite_graph
 
 configure_logging()
 logger = logging.getLogger(__name__)
@@ -27,10 +30,24 @@ class SPAStaticFiles(StaticFiles):
         return response
 
 
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    app_store.init_app_store()
+    init_sqlite_graph()
+    start_alert_worker(settings.ALERT_CHECK_INTERVAL_SECONDS)
+    try:
+        yield
+    finally:
+        stop_alert_worker()
+        close_sqlite_graph()
+        app_store.close_app_store()
+
+
 app = FastAPI(
     title="SmartFlight API",
     description="Intelligent Flight-Discovery Agent - NUS CS5260 Project",
     version="0.1.0",
+    lifespan=lifespan,
 )
 
 app.add_middleware(
@@ -42,6 +59,8 @@ app.add_middleware(
 )
 
 app.include_router(chat.router, prefix=settings.API_PREFIX, tags=["chat"])
+app.include_router(profiles.router, prefix=settings.API_PREFIX, tags=["profiles"])
+app.include_router(conversations.router, prefix=settings.API_PREFIX, tags=["conversations"])
 
 
 @app.middleware("http")
@@ -89,16 +108,6 @@ async def log_requests(request: Request, call_next):
     )
     clear_request_context()
     return response
-
-
-@app.on_event("startup")
-def startup_alert_worker() -> None:
-    start_alert_worker(settings.ALERT_CHECK_INTERVAL_SECONDS)
-
-
-@app.on_event("shutdown")
-def shutdown_alert_worker() -> None:
-    stop_alert_worker()
 
 
 @app.get("/health")

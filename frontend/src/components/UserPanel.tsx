@@ -1,8 +1,6 @@
 import { useMemo, useState } from 'react'
 import {
   GUEST_ID,
-  createProfile,
-  deleteProfile,
   emptyPreferences,
   type UserPreferences,
   type UserProfile,
@@ -14,7 +12,9 @@ interface UserPanelProps {
   activeUserId: string
   attachPreferences: boolean
   onSelectUser: (userId: string) => void
-  onProfilesChange: (profiles: UserProfile[]) => void
+  onCreateProfile: (nickname: string) => Promise<UserProfile | { error: string }>
+  onUpdateProfile: (userId: string, prefs: UserPreferences) => Promise<UserProfile | { error: string }>
+  onDeleteProfile: (userId: string) => Promise<{ ok: true } | { error: string }>
   onAttachPreferencesChange: (value: boolean) => void
   onNewChat: () => void
 }
@@ -24,7 +24,9 @@ export function UserPanel({
   activeUserId,
   attachPreferences,
   onSelectUser,
-  onProfilesChange,
+  onCreateProfile,
+  onUpdateProfile,
+  onDeleteProfile,
   onAttachPreferencesChange,
   onNewChat,
 }: UserPanelProps) {
@@ -35,6 +37,7 @@ export function UserPanel({
   const [editDraft, setEditDraft] = useState<UserPreferences>(emptyPreferences())
   const [editError, setEditError] = useState<string | null>(null)
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const [busy, setBusy] = useState(false)
 
   const activeProfile = useMemo(
     () => profiles.find((item) => item.id === activeUserId) || null,
@@ -53,17 +56,21 @@ export function UserPanel({
     setCreateError(null)
   }
 
-  const submitCreate = () => {
-    const result = createProfile(draftName)
-    if ('error' in result) {
-      setCreateError(result.error)
-      return
+  const submitCreate = async () => {
+    setBusy(true)
+    try {
+      const result = await onCreateProfile(draftName)
+      if ('error' in result) {
+        setCreateError(result.error)
+        return
+      }
+      onSelectUser(result.id)
+      setCreating(false)
+      setDraftName('')
+      setCreateError(null)
+    } finally {
+      setBusy(false)
     }
-    onProfilesChange([...profiles, result])
-    onSelectUser(result.id)
-    setCreating(false)
-    setDraftName('')
-    setCreateError(null)
   }
 
   const openEdit = () => {
@@ -80,7 +87,7 @@ export function UserPanel({
     setConfirmDelete(false)
   }
 
-  const saveEdit = () => {
+  const saveEdit = async () => {
     if (!activeProfile) return
     const budgetCheck = validateBudgetInput(
       editDraft.hotelBudgetPerNight == null ? '' : String(editDraft.hotelBudgetPerNight),
@@ -89,47 +96,55 @@ export function UserPanel({
       setEditError(budgetCheck.error)
       return
     }
-    const next = profiles.map((item) =>
-      item.id === activeProfile.id
-        ? {
-            ...item,
-            preferences: {
-              ...editDraft,
-              hotelBudgetPerNight: budgetCheck.value,
-              homeCity: editDraft.homeCity.trim(),
-              interests: editDraft.interests.trim(),
-              pace: editDraft.pace.trim(),
-            },
-            updatedAt: new Date().toISOString(),
-          }
-        : item,
-    )
-    onProfilesChange(next)
-    setEditing(false)
+    setBusy(true)
+    try {
+      const result = await onUpdateProfile(activeProfile.id, {
+        ...editDraft,
+        hotelBudgetPerNight: budgetCheck.value,
+        homeCity: editDraft.homeCity.trim(),
+        interests: editDraft.interests.trim(),
+        pace: editDraft.pace.trim(),
+      })
+      if ('error' in result) {
+        setEditError(result.error)
+        return
+      }
+      setEditing(false)
+    } finally {
+      setBusy(false)
+    }
   }
 
   const clearBudgetAndStars = () => {
     setEditDraft((prev) => ({ ...prev, hotelBudgetPerNight: null, hotelStars: null }))
   }
 
-  const removeUser = () => {
+  const removeUser = async () => {
     if (!activeProfile) return
     if (!confirmDelete) {
       setConfirmDelete(true)
       return
     }
-    deleteProfile(activeProfile.id)
-    onProfilesChange(profiles.filter((item) => item.id !== activeProfile.id))
-    onSelectUser(GUEST_ID)
-    setEditing(false)
-    setConfirmDelete(false)
+    setBusy(true)
+    try {
+      const result = await onDeleteProfile(activeProfile.id)
+      if ('error' in result) {
+        setEditError(result.error)
+        return
+      }
+      onSelectUser(GUEST_ID)
+      setEditing(false)
+      setConfirmDelete(false)
+    } finally {
+      setBusy(false)
+    }
   }
 
   return (
     <aside className="user-panel" aria-label="Users">
       <div className="user-panel-header">
         <h2>用户</h2>
-        <button type="button" className="user-link-btn" onClick={onNewChat}>
+        <button type="button" className="user-link-btn" onClick={onNewChat} disabled={busy}>
           新对话
         </button>
       </div>
@@ -140,6 +155,7 @@ export function UserPanel({
             type="button"
             className={activeUserId === GUEST_ID ? 'user-item active' : 'user-item'}
             onClick={() => onSelectUser(GUEST_ID)}
+            disabled={busy}
           >
             访客
           </button>
@@ -150,6 +166,7 @@ export function UserPanel({
               type="button"
               className={activeUserId === profile.id ? 'user-item active' : 'user-item'}
               onClick={() => onSelectUser(profile.id)}
+              disabled={busy}
             >
               {profile.nickname}
             </button>
@@ -158,7 +175,7 @@ export function UserPanel({
       </ul>
 
       {!creating ? (
-        <button type="button" className="user-secondary-btn" onClick={openCreate}>
+        <button type="button" className="user-secondary-btn" onClick={openCreate} disabled={busy}>
           新建用户
         </button>
       ) : (
@@ -168,13 +185,14 @@ export function UserPanel({
             onChange={(event) => setDraftName(event.target.value)}
             placeholder="昵称"
             aria-label="新用户昵称"
+            disabled={busy}
           />
           {createError ? <p className="user-error">{createError}</p> : null}
           <div className="user-edit-actions">
-            <button type="button" onClick={submitCreate}>
+            <button type="button" onClick={() => void submitCreate()} disabled={busy}>
               保存
             </button>
-            <button type="button" className="user-link-btn" onClick={cancelCreate}>
+            <button type="button" className="user-link-btn" onClick={cancelCreate} disabled={busy}>
               取消
             </button>
           </div>
@@ -198,7 +216,7 @@ export function UserPanel({
               .filter(Boolean)
               .join(' · ') || '暂无偏好'}
           </p>
-          <button type="button" className="user-secondary-btn" onClick={openEdit}>
+          <button type="button" className="user-secondary-btn" onClick={openEdit} disabled={busy}>
             个人偏好
           </button>
         </div>
@@ -211,7 +229,7 @@ export function UserPanel({
           type="checkbox"
           checked={attachPreferences}
           onChange={(event) => onAttachPreferencesChange(event.target.checked)}
-          disabled={activeUserId === GUEST_ID}
+          disabled={activeUserId === GUEST_ID || busy}
         />
         首条消息附带个人偏好
       </label>
@@ -289,16 +307,16 @@ export function UserPanel({
             </label>
             {editError ? <p className="user-error">{editError}</p> : null}
             <div className="user-edit-actions">
-              <button type="button" onClick={saveEdit}>
+              <button type="button" onClick={() => void saveEdit()} disabled={busy}>
                 保存
               </button>
-              <button type="button" className="user-link-btn" onClick={clearBudgetAndStars}>
+              <button type="button" className="user-link-btn" onClick={clearBudgetAndStars} disabled={busy}>
                 清空预算与星级
               </button>
-              <button type="button" className="user-link-btn" onClick={cancelEdit}>
+              <button type="button" className="user-link-btn" onClick={cancelEdit} disabled={busy}>
                 取消
               </button>
-              <button type="button" className="user-danger-btn" onClick={removeUser}>
+              <button type="button" className="user-danger-btn" onClick={() => void removeUser()} disabled={busy}>
                 {confirmDelete ? '确认删除' : '删除用户'}
               </button>
             </div>

@@ -73,9 +73,9 @@ def _compact_attraction_summary(attractions: list | None) -> list[dict]:
 def _persist_assistant_turn(session_id: str, result: dict, response: ChatResponse) -> None:
     """Write assistant reply + compact cards onto the latest history turn for understand_turn."""
     try:
-        from smartflight.agent.agent import graph
+        from smartflight.agent.runtime import get_graph
 
-        snapshot = graph.get_state({"configurable": {"thread_id": session_id}})
+        snapshot = get_graph().get_state({"configurable": {"thread_id": session_id}})
         values = getattr(snapshot, "values", None) or {}
         history = list(values.get("history") or result.get("history") or [])
         if not history:
@@ -111,7 +111,7 @@ def _persist_assistant_turn(session_id: str, result: dict, response: ChatRespons
         if tc:
             last["trip_clarification"] = tc
         history[-1] = last
-        graph.update_state(
+        get_graph().update_state(
             {"configurable": {"thread_id": session_id}},
             {"history": history[-HISTORY_LIMIT:]},
         )
@@ -139,12 +139,16 @@ class ChatContext(BaseModel):
     filters: list[dict[str, str]] | None = None
     preferences: UserPreferencesPayload | None = None
     userId: str | None = None
+    conversationId: str | None = None
+    # When false, do not seed long-term profile preferences into a new/empty session.
+    attachPreferences: bool | None = True
 
 class ChatRequest(BaseModel):
     """Chat request body."""
 
     message: str
-    session_id: str = Field(default_factory=lambda: f"chat-{uuid4()}")  # Unique conversation id unless client supplies one
+    session_id: str = Field(default_factory=lambda: f"chat-{uuid4()}")  # LangGraph thread_id
+    conversation_id: str | None = None
     context: ChatContext | None = None
 
 
@@ -302,6 +306,8 @@ class ChatResponse(BaseModel):
     intent: dict | None = None
     taskId: str | None = None
     briefVersion: str | None = None
+    conversationId: str | None = None
+    executionTrace: dict | None = None
 
 
 class BookingUrlRequest(BaseModel):
@@ -1082,6 +1088,29 @@ def _iter_response_events(
     yield _completed_event(session_id, result, response)
 
 
+def _resolve_conversation_binding(user_context: dict, session_id: str) -> dict | None:
+    """Bind chat to a conversation row. Application-layer isolation only (not auth)."""
+    from smartflight.services import app_store
+
+    conversation_id = user_context.get("conversationId")
+    profile_id = user_context.get("userId") or "guest"
+    if conversation_id:
+        conversation = app_store.get_conversation(str(conversation_id))
+        if conversation is None or conversation.get("archivedAt"):
+            raise HTTPException(status_code=404, detail="会话不存在")
+        if conversation.get("threadId") != session_id:
+            raise HTTPException(status_code=403, detail="会话与 thread 不匹配")
+        # Soft ownership check: reject cross-profile access when both are known non-guest.
+        owner = conversation.get("profileId")
+        if owner and profile_id and owner != "guest" and profile_id != "guest" and owner != profile_id:
+            raise HTTPException(status_code=403, detail="无权访问该会话")
+        return conversation
+    existing = app_store.get_conversation_by_thread(session_id)
+    if existing:
+        return existing
+    return app_store.create_conversation(profile_id or "guest", thread_id=session_id)
+
+
 def _run_chat_request_sync(
     message: str,
     user_context: dict,
@@ -1089,25 +1118,59 @@ def _run_chat_request_sync(
     progress_id: str | None = None,
     on_event=None,
 ) -> ChatResponse:
+    from smartflight.services import app_store, trace as trace_svc
+
     start = perf_counter()
+    conversation = _resolve_conversation_binding(user_context, session_id)
+    conversation_id = (conversation or {}).get("id")
     logger.info(
         "Chat pipeline started",
         extra={
             "session_id": session_id,
             "progress_id": progress_id,
             "message_length": len(message),
+            "conversation_id": conversation_id,
         },
     )
-    result = run_flight_search(message, user_context, session_id, progress_id=progress_id)
-    response: ChatResponse | None = None
-    for event in _iter_response_events(result, message, session_id, progress_id):
-        if on_event is not None:
-            on_event(event)
-        if event["type"] == "completed":
-            response = event["data"]
+    # Respect attachPreferences: empty/missing preferences means do not seed archive.
+    if user_context.get("attachPreferences") is False:
+        user_context = dict(user_context)
+        user_context["preferences"] = {}
+    trace_svc.start_turn(conversation_id=conversation_id, thread_id=session_id)
+    status = "success"
+    try:
+        result = run_flight_search(message, user_context, session_id, progress_id=progress_id)
+        response: ChatResponse | None = None
+        for event in _iter_response_events(result, message, session_id, progress_id):
+            if on_event is not None:
+                on_event(event)
+            if event["type"] == "completed":
+                response = event["data"]
 
-    if response is None:
-        raise RuntimeError("Chat pipeline completed without a response.")
+        if response is None:
+            raise RuntimeError("Chat pipeline completed without a response.")
+        if result.get("error_message"):
+            status = "failed"
+    except Exception:
+        status = "failed"
+        trace_svc.finish_turn(status="failed")
+        raise
+
+    summary = trace_svc.finish_turn(status=status) or {}
+    if conversation_id:
+        title = None
+        if not (conversation or {}).get("title"):
+            title = (message or "").strip().replace("\n", " ")[:40]
+        app_store.touch_conversation(conversation_id, title=title)
+    response = response.model_copy(
+        update={
+            "conversationId": conversation_id,
+            "executionTrace": summary,
+        }
+    )
+    # Re-emit completed payload with trace for streaming clients.
+    if on_event is not None:
+        on_event({"type": "completed", "data": response})
 
     elapsed_ms = (perf_counter() - start) * 1000
     logger.info(
@@ -1118,6 +1181,7 @@ def _run_chat_request_sync(
             "flights_count": len(response.flights or []),
             "result_set_id": response.resultSetId,
             "elapsed_ms": round(elapsed_ms, 1),
+            "conversation_id": conversation_id,
         },
     )
     return response
@@ -1136,6 +1200,8 @@ async def _stream_chat_request(
     request_context: dict[str, str],
 ):
     user_context = chat_request.context.model_dump() if chat_request.context else {}
+    if chat_request.conversation_id and not user_context.get("conversationId"):
+        user_context["conversationId"] = chat_request.conversation_id
     progress_id = _new_progress_id(chat_request.session_id)
     set_request_context(
         request_id=request_context.get("request_id"),
@@ -1232,6 +1298,8 @@ async def chat(request: ChatRequest):
     """
     try:
         user_context = request.context.model_dump() if request.context else {}
+        if request.conversation_id and not user_context.get("conversationId"):
+            user_context["conversationId"] = request.conversation_id
         set_request_context(session_id=request.session_id)
         logger.info(
             "Chat request received",
@@ -1247,6 +1315,8 @@ async def chat(request: ChatRequest):
             request.session_id,
             None,
         )
+    except HTTPException:
+        raise
     except Exception as e:
         logger.exception(
             "Chat request failed",

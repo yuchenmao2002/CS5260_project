@@ -238,11 +238,17 @@ def _llm_resolve_airports(city: str) -> list[str]:
     if not settings.llm_enabled:
         return []
     try:
+        from time import perf_counter
+
+        from smartflight.services import trace as trace_svc
         from smartflight.services.llm import fast_model, get_llm_client
 
         client = get_llm_client()
+        model_name = fast_model()
+        started = perf_counter()
+        trace_svc.emit("llm_started", status="running", model=model_name, scope="internal")
         response = client.beta.chat.completions.parse(
-            model=fast_model(),
+            model=model_name,
             messages=[
                 {
                     "role": "system",
@@ -261,6 +267,16 @@ def _llm_resolve_airports(city: str) -> list[str]:
                 {"role": "user", "content": city},
             ],
             response_format=CityAirports,
+        )
+        usage = getattr(response, "usage", None)
+        trace_svc.emit(
+            "llm_completed",
+            status="success",
+            model=model_name,
+            scope="internal",
+            duration_ms=round((perf_counter() - started) * 1000, 1),
+            input_tokens=getattr(usage, "prompt_tokens", None) if usage else None,
+            output_tokens=getattr(usage, "completion_tokens", None) if usage else None,
         )
         parsed = response.choices[0].message.parsed
         if parsed is None:

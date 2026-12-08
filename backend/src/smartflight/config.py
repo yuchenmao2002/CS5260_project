@@ -90,6 +90,13 @@ class Settings:
         # Verified quote SQLite path (override in tests to avoid polluting production DB).
         quote_db = os.getenv("QUOTE_DB_PATH")
         self.QUOTE_DB_PATH: str | None = quote_db if quote_db else None
+        # Local persistence (checkpointer + profiles/conversations/trace). Not production auth.
+        data_dir = os.getenv("SMARTFLIGHT_DATA_DIR")
+        self.DATA_DIR: Path | None = Path(data_dir) if data_dir else (self.PROJECT_ROOT / "backend" / "data")
+        checkpoint_db = os.getenv("CHECKPOINT_DB_PATH")
+        self.CHECKPOINT_DB_PATH: str | None = checkpoint_db if checkpoint_db else None
+        app_db = os.getenv("APP_DB_PATH")
+        self.APP_DB_PATH: str | None = app_db if app_db else None
 
         # Browser Quote Service (Playwright) — opt-in wiring after validation.
         self.BROWSER_QUOTE_ENABLED: bool = _bool_env("BROWSER_QUOTE_ENABLED", True)
@@ -128,12 +135,20 @@ class Settings:
         self.QUOTE_PROVIDER: str = provider if provider in {"live", "replay", "mock"} else "mock"
         self.QUOTE_MOCK_SEED: int = int(os.getenv("QUOTE_MOCK_SEED", "0"))
         self.QUOTE_MOCK_SCENARIO: str = (os.getenv("QUOTE_MOCK_SCENARIO") or "success").strip().lower()
+        # Fair Vanilla ReAct ablation: keep fuller tool payloads in the prompt, no compact stubs.
+        self.VANILLA_REACT: bool = _bool_env("VANILLA_REACT", False)
+        # V4 joint-opt stage: E0 baseline, E1 prompt/schema, E2 context, E3 multiturn. Default E3.
+        self.V4_STAGE: str = (os.getenv("SMARTFLIGHT_V4_STAGE") or "SELECTED").strip().upper() or "SELECTED"
         replay_dir = os.getenv("QUOTE_REPLAY_DIR")
         self.QUOTE_REPLAY_DIR: str | None = replay_dir if replay_dir else None
         self.QUOTE_REPLAY_RECORD: bool = _bool_env("QUOTE_REPLAY_RECORD", False)
         # Application timezone for relative date resolution when the client omits one.
         self.APP_TIMEZONE: str = (os.getenv("APP_TIMEZONE") or "Asia/Singapore").strip() or "Asia/Singapore"
 
+    def v4_level(self) -> int:
+        stage = (os.getenv("SMARTFLIGHT_V4_STAGE") or self.V4_STAGE or "SELECTED").strip().upper()
+        # SELECTED locks E1 (prompt/schema slim); E2/E3 rolled back on Pareto.
+        return {"E0": 0, "E1": 1, "E2": 2, "E3": 3, "SELECTED": 1}.get(stage, 1)
 
     @property
     def smtp_enabled(self) -> bool:

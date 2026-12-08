@@ -312,15 +312,31 @@ def _choices_from_flight_fetch(page, *, trip: str, from_airport: str, to_airport
 
 
 def _get_seat(seat_class: str) -> str:
+    raw = (seat_class or "").strip().lower().replace("_", "-").replace(" ", "")
     seat_map = {
         "economy": "economy",
+        "economic": "economy",
+        "经济舱": "economy",
+        "经济": "economy",
         "business": "business",
+        "公务舱": "business",
+        "商务舱": "business",
+        "公务": "business",
         "first": "first",
+        "头等舱": "first",
+        "头等": "first",
         "premium-economy": "premium-economy",
+        "premiumeconomy": "premium-economy",
+        "超级经济舱": "premium-economy",
+        "超经": "premium-economy",
     }
-    if seat_class not in seat_map:
-        raise ValueError(f"Unsupported seat class: {seat_class}")
-    return seat_map[seat_class]
+    # Also match original Chinese before lowercasing wiped nothing useful for CJK.
+    raw_zh = (seat_class or "").strip()
+    if raw in seat_map:
+        return seat_map[raw]
+    if raw_zh in seat_map:
+        return seat_map[raw_zh]
+    raise ValueError(f"Unsupported seat class: {seat_class}")
 
 
 def _bounded_concurrency(task_count: int, max_concurrency: int) -> int:

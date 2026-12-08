@@ -1,4 +1,12 @@
-import type { BookingUrlRequest, BookingUrlResponse, ChatProgressEvent, ChatRequest, ChatResponse } from './types'
+import type {
+  BookingUrlRequest,
+  BookingUrlResponse,
+  ChatProgressEvent,
+  ChatRequest,
+  ChatResponse,
+  ConversationSummary,
+  TraceEvent,
+} from './types'
 
 const API_BASE = import.meta.env.VITE_API_URL || ''
 
@@ -136,4 +144,58 @@ async function getErrorMessage(response: Response): Promise<string> {
   }
 
   return `${response.status} ${response.statusText}`.trim()
+}
+
+export async function listConversations(profileId: string): Promise<ConversationSummary[]> {
+  const params = new URLSearchParams()
+  if (profileId) params.set('profileId', profileId)
+  const response = await fetch(`${API_BASE}/api/conversations?${params.toString()}`)
+  if (!response.ok) throw new Error(await getErrorMessage(response))
+  const data = (await response.json()) as { conversations: ConversationSummary[] }
+  return data.conversations || []
+}
+
+export async function createConversation(profileId: string, threadId?: string): Promise<ConversationSummary> {
+  const response = await fetch(`${API_BASE}/api/conversations`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ profileId, threadId }),
+  })
+  if (!response.ok) throw new Error(await getErrorMessage(response))
+  const data = (await response.json()) as { conversation: ConversationSummary }
+  return data.conversation
+}
+
+export async function getConversationDetail(conversationId: string): Promise<{
+  conversation: ConversationSummary
+  messages: Array<{ role: 'user' | 'assistant'; content: string }>
+  results: {
+    flights?: ChatResponse['flights']
+    hotels?: ChatResponse['hotels']
+    attractions?: ChatResponse['attractions']
+    itinerary?: ChatResponse['itinerary']
+  }
+  trace: TraceEvent[]
+}> {
+  const response = await fetch(`${API_BASE}/api/conversations/${encodeURIComponent(conversationId)}`)
+  if (!response.ok) throw new Error(await getErrorMessage(response))
+  return response.json()
+}
+
+export async function renameConversation(conversationId: string, title: string): Promise<ConversationSummary> {
+  const response = await fetch(`${API_BASE}/api/conversations/${encodeURIComponent(conversationId)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ title }),
+  })
+  if (!response.ok) throw new Error(await getErrorMessage(response))
+  const data = (await response.json()) as { conversation: ConversationSummary }
+  return data.conversation
+}
+
+export async function deleteConversation(conversationId: string): Promise<void> {
+  const response = await fetch(`${API_BASE}/api/conversations/${encodeURIComponent(conversationId)}`, {
+    method: 'DELETE',
+  })
+  if (!response.ok) throw new Error(await getErrorMessage(response))
 }

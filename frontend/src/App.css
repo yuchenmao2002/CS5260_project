@@ -7,24 +7,162 @@
 }
 
 .app-with-users {
-  max-width: 1080px;
+  max-width: 1200px;
 }
 
 .app-body {
   display: grid;
-  grid-template-columns: 220px minmax(0, 1fr);
+  grid-template-columns: 260px minmax(0, 1fr);
   gap: 0;
   flex: 1;
   min-height: 0;
 }
 
-.user-panel {
+.side-rail {
   border-right: 1px solid #e2e8f0;
   background: #f8fafc;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: auto;
+}
+
+.user-panel {
   padding: 1rem 0.85rem;
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.conversation-list {
+  padding: 0.85rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.conversation-list-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.conversation-list-header h3 {
+  margin: 0;
+  font-size: 0.95rem;
+}
+
+.conversation-list-actions {
+  display: flex;
+  gap: 0.35rem;
+}
+
+.conversation-items {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.conversation-items li {
+  border: 1px solid #dbe3ee;
+  border-radius: 0.5rem;
+  background: white;
+  padding: 0.35rem 0.45rem;
+}
+
+.conversation-items li.active {
+  border-color: #0f172a;
+  box-shadow: inset 0 0 0 1px #0f172a;
+}
+
+.conversation-item-btn {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  padding: 0.2rem;
+}
+
+.conversation-title {
+  font-size: 0.9rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.conversation-time {
+  font-size: 0.72rem;
+  color: #64748b;
+}
+
+.conversation-item-actions {
+  display: flex;
+  gap: 0.35rem;
+  margin-top: 0.25rem;
+}
+
+.conversation-rename {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.execution-panel {
+  margin: 0.75rem 0 0.25rem;
+  border: 1px solid #e2e8f0;
+  border-radius: 0.6rem;
+  background: #f8fafc;
+  padding: 0.55rem 0.7rem;
+}
+
+.execution-toggle,
+.execution-tool-toggle {
+  border: 0;
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+  padding: 0;
+  text-align: left;
+}
+
+.execution-overview {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55rem 0.9rem;
+  margin: 0.55rem 0;
+  font-size: 0.85rem;
+  color: #334155;
+}
+
+.execution-timeline {
+  margin: 0;
+  padding-left: 1.1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  font-size: 0.88rem;
+}
+
+.execution-batch ul {
+  margin: 0.25rem 0 0;
+  padding-left: 1rem;
+}
+
+.execution-tool-detail {
+  margin-top: 0.25rem;
+  font-size: 0.8rem;
+  color: #475569;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .user-panel-header {

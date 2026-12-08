@@ -18,8 +18,12 @@ export interface UserProfile {
 
 const STORAGE_KEY = 'smartflight.userProfiles.v1'
 const ACTIVE_KEY = 'smartflight.activeUserId.v1'
+const CONVERSATION_KEY = 'smartflight.activeConversationId.v1'
+const LOCAL_MIGRATED_KEY = 'smartflight.profilesMigrated.v1'
 
 export const GUEST_ID = 'guest'
+
+const API_BASE = import.meta.env.VITE_API_URL || ''
 
 export function emptyPreferences(): UserPreferences {
   return {
@@ -33,7 +37,61 @@ export function emptyPreferences(): UserPreferences {
   }
 }
 
-export function loadProfiles(): UserProfile[] {
+function toUiPreferences(raw: Record<string, unknown> | UserPreferences | null | undefined): UserPreferences {
+  const base = emptyPreferences()
+  if (!raw || typeof raw !== 'object') return base
+  const r = raw as Record<string, unknown>
+  return {
+    homeCity: String(r.homeCity ?? r.home_city ?? '') || '',
+    hotelStars:
+      r.hotelStars != null
+        ? Number(r.hotelStars)
+        : r.hotel_min_stars != null
+          ? Number(r.hotel_min_stars)
+          : null,
+    hotelBudgetPerNight:
+      r.hotelBudgetPerNight != null
+        ? Number(r.hotelBudgetPerNight)
+        : r.hotel_budget_per_night != null
+          ? Number(r.hotel_budget_per_night)
+          : null,
+    hotelBudgetCurrency: String(r.hotelBudgetCurrency ?? r.hotel_budget_currency ?? 'CNY') || 'CNY',
+    directOnly: Boolean(r.directOnly ?? r.direct_only ?? false),
+    interests: String(r.interests ?? '') || '',
+    pace: String(r.pace ?? '') || '',
+  }
+}
+
+function normalizeServerProfile(raw: any): UserProfile {
+  return {
+    id: String(raw.id),
+    nickname: String(raw.nickname || ''),
+    preferences: toUiPreferences(raw.preferences),
+    createdAt: String(raw.createdAt || raw.created_at || ''),
+    updatedAt: String(raw.updatedAt || raw.updated_at || ''),
+  }
+}
+
+async function apiJson<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(`${API_BASE}${path}`, {
+    headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
+    ...init,
+  })
+  if (!response.ok) {
+    let detail = `${response.status} ${response.statusText}`
+    try {
+      const body = await response.json()
+      if (typeof body?.detail === 'string') detail = body.detail
+    } catch {
+      // ignore
+    }
+    throw new Error(detail)
+  }
+  return response.json() as Promise<T>
+}
+
+/** Local snapshots used only for one-time migration. */
+export function loadLocalProfilesSnapshot(): UserProfile[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEY)
     if (!raw) return []
@@ -44,10 +102,6 @@ export function loadProfiles(): UserProfile[] {
   }
 }
 
-export function saveProfiles(profiles: UserProfile[]) {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(profiles))
-}
-
 export function loadActiveUserId(): string {
   return localStorage.getItem(ACTIVE_KEY) || GUEST_ID
 }
@@ -56,53 +110,75 @@ export function saveActiveUserId(userId: string) {
   localStorage.setItem(ACTIVE_KEY, userId)
 }
 
-export function createProfile(nickname: string, preferences?: Partial<UserPreferences>): UserProfile | { error: string } {
+export function loadActiveConversationId(): string | null {
+  return localStorage.getItem(CONVERSATION_KEY)
+}
+
+export function saveActiveConversationId(conversationId: string | null) {
+  if (!conversationId) {
+    localStorage.removeItem(CONVERSATION_KEY)
+    return
+  }
+  localStorage.setItem(CONVERSATION_KEY, conversationId)
+}
+
+export async function fetchProfiles(): Promise<UserProfile[]> {
+  const data = await apiJson<{ profiles: any[] }>('/api/profiles')
+  return (data.profiles || []).map(normalizeServerProfile)
+}
+
+export async function createProfile(
+  nickname: string,
+  preferences?: Partial<UserPreferences>,
+): Promise<UserProfile | { error: string }> {
   const trimmed = nickname.trim()
   if (!trimmed) {
     return { error: '昵称不能为空' }
   }
-  const profiles = loadProfiles()
-  if (profiles.some((item) => item.nickname.trim().toLowerCase() === trimmed.toLowerCase())) {
-    return { error: '昵称已存在' }
+  try {
+    const data = await apiJson<{ profile: any }>('/api/profiles', {
+      method: 'POST',
+      body: JSON.stringify({
+        nickname: trimmed,
+        preferences: preferences ? { ...emptyPreferences(), ...preferences } : undefined,
+      }),
+    })
+    return normalizeServerProfile(data.profile)
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : '创建失败' }
   }
-  const now = new Date().toISOString()
-  const profile: UserProfile = {
-    id: `user-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-    nickname: trimmed,
-    preferences: { ...emptyPreferences(), ...preferences },
-    createdAt: now,
-    updatedAt: now,
-  }
-  profiles.push(profile)
-  saveProfiles(profiles)
-  return profile
 }
 
-export function updateProfile(userId: string, patch: Partial<UserPreferences>): UserProfile | null {
-  const profiles = loadProfiles()
-  const index = profiles.findIndex((item) => item.id === userId)
-  if (index < 0) return null
-  profiles[index] = {
-    ...profiles[index],
-    preferences: { ...profiles[index].preferences, ...patch },
-    updatedAt: new Date().toISOString(),
+export async function updateProfile(
+  userId: string,
+  patch: Partial<UserPreferences>,
+): Promise<UserProfile | { error: string }> {
+  try {
+    const data = await apiJson<{ profile: any }>(`/api/profiles/${encodeURIComponent(userId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ preferences: patch }),
+    })
+    return normalizeServerProfile(data.profile)
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : '更新失败' }
   }
-  saveProfiles(profiles)
-  return profiles[index]
 }
 
-export function deleteProfile(userId: string): boolean {
-  const profiles = loadProfiles().filter((item) => item.id !== userId)
-  saveProfiles(profiles)
-  if (loadActiveUserId() === userId) {
-    saveActiveUserId(GUEST_ID)
+export async function deleteProfile(userId: string): Promise<{ ok: true } | { error: string }> {
+  try {
+    await apiJson(`/api/profiles/${encodeURIComponent(userId)}`, { method: 'DELETE' })
+    if (loadActiveUserId() === userId) {
+      saveActiveUserId(GUEST_ID)
+    }
+    return { ok: true }
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : '删除失败' }
   }
-  return true
 }
 
-export function getProfile(userId: string): UserProfile | null {
+export function getProfile(profiles: UserProfile[], userId: string): UserProfile | null {
   if (userId === GUEST_ID) return null
-  return loadProfiles().find((item) => item.id === userId) || null
+  return profiles.find((item) => item.id === userId) || null
 }
 
 export function validateBudgetInput(raw: string): { ok: true; value: number | null } | { ok: false; error: string } {
@@ -144,4 +220,60 @@ export function preferencePrefix(prefs: UserPreferences | null | undefined, enab
   }
   if (!bits.length) return ''
   return `【个人偏好】${bits.join('；')}。`
+}
+
+/**
+ * One-time localStorage → server migration.
+ * Only marks complete after server confirms; never overwrites existing server rows.
+ */
+export async function migrateLocalProfilesOnce(): Promise<{
+  migrated: boolean
+  created: number
+  skipped: number
+}> {
+  if (localStorage.getItem(LOCAL_MIGRATED_KEY) === '1') {
+    return { migrated: true, created: 0, skipped: 0 }
+  }
+  try {
+    const status = await apiJson<{ migrated: boolean }>('/api/profiles/migration-status')
+    if (status.migrated) {
+      localStorage.setItem(LOCAL_MIGRATED_KEY, '1')
+      return { migrated: true, created: 0, skipped: 0 }
+    }
+  } catch {
+    // Server unreachable: keep local data and retry later.
+    return { migrated: false, created: 0, skipped: 0 }
+  }
+
+  const local = loadLocalProfilesSnapshot()
+  if (!local.length) {
+    try {
+      await apiJson('/api/profiles/import', {
+        method: 'POST',
+        body: JSON.stringify({ profiles: [] }),
+      })
+      localStorage.setItem(LOCAL_MIGRATED_KEY, '1')
+    } catch {
+      return { migrated: false, created: 0, skipped: 0 }
+    }
+    return { migrated: true, created: 0, skipped: 0 }
+  }
+
+  try {
+    const result = await apiJson<{ created: number; skipped: number }>('/api/profiles/import', {
+      method: 'POST',
+      body: JSON.stringify({
+        profiles: local.map((item) => ({
+          id: item.id,
+          nickname: item.nickname,
+          preferences: item.preferences,
+        })),
+      }),
+    })
+    localStorage.setItem(LOCAL_MIGRATED_KEY, '1')
+    // Keep local snapshot as backup; server is authoritative for edits after this.
+    return { migrated: true, created: result.created || 0, skipped: result.skipped || 0 }
+  } catch {
+    return { migrated: false, created: 0, skipped: 0 }
+  }
 }

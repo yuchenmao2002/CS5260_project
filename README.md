@@ -4,6 +4,14 @@
 
 SmartFlight chats in natural language (Chinese / English), keeps durable trip context across turns, and only executes the products the user asked for **this turn**. Live quotes come from real sources when available; otherwise the UI shows historical reference or an honest “unavailable” state with booking links — never LLM-invented prices.
 
+## Architecture (selected)
+
+- **LangGraph Reason ↔ Tools dual-node ReAct** — one reasoner call may emit several tools; tools run in parallel under an execution budget; final reply unbinds tool schemas.
+- **Structured state** — `trip_context`, layered `user_preferences` / `preference_overrides`, SQLite checkpointer, and deterministic temporal resolution for cross-turn inheritance, corrections, clarification, and resume.
+- **Context efficiency (X13)** — final-reply history compaction of older tool batches; clear temporary preference overlays when the real trip origin/destination changes; no extra Interpret LLM / TodoList / FSM.
+
+Five business tools: `search_flights`, `search_hotels`, `plan_itinerary`, `query_attractions`, `record_trip`.
+
 ## What it does
 
 - **Flights** — live Google Flights search via the existing protobuf/`fast_flights` path (within a configurable horizon, default 30 days). Book Now opens Google Flights directly.
@@ -16,10 +24,29 @@ SmartFlight chats in natural language (Chinese / English), keeps durable trip co
 
 | Persist across turns | Execute only if this turn’s ops say so |
 |---|---|
-| TripContext (dates, city, travelers, …) | `flight_search` / `hotel_search` / `plan_itinerary` / attractions ops |
+| TripContext (dates, city, travelers, …) | `search_flights` / `search_hotels` / `plan_itinerary` / attractions ops |
 | Historical ResultStore | Cards shown for this turn’s result types only |
 
 Refreshing flights or hotels does **not** re-ask itinerary preferences or regenerate the plan. Frontend cards (itinerary, hotels, attractions, flights) share the same trip-card layout with clear section titles.
+
+## Cross evaluation (Ours X13 vs Baseline)
+
+Frozen **96 tasks / 278 dialogue turns**, shared clock `2026-12-07 15:00 Asia/Shanghai`, model `deepseek-chat`, **temperature 0**, unified **final-result Oracle** (result visibility + necessary business action family + hard-constraint checks). Action-layer tool-name JTAA is diagnostic only and is **not** used to fail Baseline.
+
+Baseline: frozen tip of [zhenyanlab/SmartFlight-Agent](https://github.com/zhenyanlab/SmartFlight-Agent) (`0aa9e903…`).  
+Ours: selected lightweight build **X13** = E1 prompt/schema slim + final-reply context compaction + preference-override cleanup on trip identity change.
+
+| Metric (executable business subset, n=74) | **Ours X13** | Baseline |
+|---|---:|---:|
+| Business TCR (expected behavior) | **81.1%** | 62.2% |
+| Multi-turn TCR (expected behavior, n=29) | **100%** | 79.3% |
+| Robust retention (chitchat / switch / pref-override) | **100%** | 81.3% |
+| TAR / TPS (tokens ÷ expected successes) | 32410 | **28912** |
+| Same-success subset token ratio (Ours ÷ Baseline) | 1.54× | 1.0 |
+| P95 latency | **15.8 s** | 136.0 s |
+| Usage coverage | 100% | 100% |
+
+Relative to Baseline under this Oracle: expected-behavior success **+18.9 pp**; P95 latency **−88.4%** (136.0s → 15.8s). Ours remains lighter to deploy (SQLite checkpointer; no MySQL / Playwright supplier chain for the agent control path) but still uses more tokens on matched successes (~1.54×).
 
 ## Quick Start
 
@@ -113,14 +140,14 @@ Point-to-point acceptance dialogues (chat API): `backend/_e2e_p2p_runner.py` aga
 ├── backend/                 # FastAPI (src layout)
 │   ├── src/smartflight/
 │   │   ├── main.py
-│   │   ├── agent/           # LangGraph: understand_turn → extract → search/plan
-│   │   ├── routers/         # /api/chat, stream, booking helpers
-│   │   ├── services/        # turn_decision, trip_discussion, browser_quote, scenic_5a, …
+│   │   ├── agent/           # LangGraph Reason ↔ Tools ReAct (+ v4_context / runtime)
+│   │   ├── routers/         # /api/chat, conversations, profiles, …
+│   │   ├── services/        # preferences, temporal, privacy, scenic_5a, …
 │   │   └── data/            # 5A catalog, geo seed, quote reference samples
 │   ├── tests/
 │   ├── scripts/             # quote stability / catalog tooling
 │   └── pyproject.toml
-├── frontend/                # React + Vite chat UI, UserPanel, trip cards
+├── frontend/                # React + Vite chat UI, profiles, conversation list
 ├── docs/                    # Point-to-point acceptance cases
 ├── flights-search/          # Local Google Flights client package
 └── .devcontainer/

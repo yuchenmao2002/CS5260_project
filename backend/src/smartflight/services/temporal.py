@@ -83,15 +83,36 @@ TEMPORAL_PROPERTIES: dict[str, Any] = {
     },
 }
 
-TEMPORAL_SCHEMA: dict[str, Any] = {
-    "type": "object",
-    "description": (
-        "Structured time intent. Prefer this for relative expressions. "
-        "The server computes the calendar date from the turn clock."
-    ),
-    "properties": TEMPORAL_PROPERTIES,
-    "additionalProperties": False,
-}
+def _temporal_schema() -> dict[str, Any]:
+    """Build temporal schema; E1+ uses shorter field descriptions to cut tool tokens."""
+    try:
+        from smartflight.agent.v4_context import slim_temporal_properties, stage_level
+
+        props = slim_temporal_properties(TEMPORAL_PROPERTIES) if stage_level() >= 1 else TEMPORAL_PROPERTIES
+        desc = (
+            "Relative/absolute date intent; server resolves from turn clock."
+            if stage_level() >= 1
+            else (
+                "Structured time intent. Prefer this for relative expressions. "
+                "The server computes the calendar date from the turn clock."
+            )
+        )
+    except Exception:
+        props = TEMPORAL_PROPERTIES
+        desc = (
+            "Structured time intent. Prefer this for relative expressions. "
+            "The server computes the calendar date from the turn clock."
+        )
+    return {
+        "type": "object",
+        "description": desc,
+        "properties": props,
+        "additionalProperties": False,
+    }
+
+
+# Default export used at import time; react_tools rebuilds via get_tool_schemas when staged.
+TEMPORAL_SCHEMA: dict[str, Any] = _temporal_schema()
 
 
 @dataclass

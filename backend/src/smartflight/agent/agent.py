@@ -11,8 +11,8 @@ from langgraph.graph import END, START, StateGraph
 
 from smartflight.agent.react_tools import (
     MAX_TOOL_ROUNDS,
-    TOOL_SCHEMAS,
     execute_tool_calls,
+    get_tool_schemas,
     model_tool_view,
 )
 from smartflight.agent.state import AgentState
@@ -43,7 +43,8 @@ search_flights does not plan an itinerary or search hotels.
 search_hotels does not plan an itinerary or search flights.
 query_attractions does not plan an itinerary.
 When the latest user message requests several independent tasks, emit every needed tool call in that same response.
-Do not run a task from earlier turns unless the latest message asks for it again.
+Do not run a task from earlier turns unless the latest message asks for it again or clearly resumes that task.
+If the user pauses then resumes the same trip, restore the active trip constraints from conversation and trip_context; re-run only the tools the resume message asks for.
 If a required argument is missing, ask a short question and do not call the tool.
 Never invent prices. If a tool status is unavailable, say so and do not call that tool again.
 After tool results, summarize them for the user. Call another tool only when a tool result sets requires_follow_up.
@@ -51,6 +52,7 @@ Set update_trip only when the user is stating their actual trip. A comparison or
 Set save_preference only when the user explicitly states a lasting preference.
 If the user only changes the trip or a lasting preference and does not ask for a search or a plan, call record_trip. Do not call a search or planning tool for that.
 Persisted trip facts are context, not an order to re-run tools. The next search may inherit omitted arguments from them.
+Never store payment passwords, card PINs, or full national IDs into preferences. If the user pastes secrets, refuse to save or charge and continue only with travel planning.
 """
 
 
@@ -62,6 +64,8 @@ def _text(message: dict) -> str:
 
 
 def _migrate(state: dict) -> tuple[list, dict, dict, bool]:
+    from smartflight.services.privacy import scrub_message_list, scrub_user_text
+
     messages = [dict(item) for item in (state.get("messages") or []) if isinstance(item, dict)]
     imported_history = False
     if not messages and not state.get("history_migrated"):
@@ -70,10 +74,12 @@ def _migrate(state: dict) -> tuple[list, dict, dict, bool]:
             if not isinstance(turn, dict):
                 continue
             if turn.get("user_input"):
-                messages.append({"role": "user", "content": str(turn["user_input"])})
+                cleaned, _ = scrub_user_text(str(turn["user_input"]))
+                messages.append({"role": "user", "content": cleaned})
             reply = turn.get("assistant_reply")
             if reply:
                 messages.append({"role": "assistant", "content": str(reply)})
+    messages = scrub_message_list(messages)
     context = dict(state.get("trip_context") or {})
     brief = state.get("trip_brief") if isinstance(state.get("trip_brief"), dict) else {}
     if state.get("history_migrated"):
@@ -99,7 +105,9 @@ def _migrate(state: dict) -> tuple[list, dict, dict, bool]:
 
 
 def _append_user(messages: list, user_input: str) -> list:
-    text = (user_input or "").strip()
+    from smartflight.services.privacy import scrub_user_text
+
+    text, _ = scrub_user_text((user_input or "").strip())
     if not text:
         return messages
     if messages and messages[-1].get("role") == "user" and _text(messages[-1]).strip() == text:
@@ -108,29 +116,144 @@ def _append_user(messages: list, user_input: str) -> list:
     return messages
 
 
+def _compact_tool_content(content: str, *, keep_detail: bool) -> str:
+    """Shrink historical tool payloads; keep ids/status/counts for later references."""
+    if keep_detail or not content:
+        return content
+    try:
+        body = json.loads(content)
+    except json.JSONDecodeError:
+        return content[:500] + ("…" if len(content) > 500 else "")
+    if not isinstance(body, dict):
+        return content[:500]
+    compact: dict = {
+        "status": body.get("status"),
+        "tool": body.get("tool"),
+        "message": body.get("message"),
+        "missing": body.get("missing"),
+    }
+    if "flights_count" in body or "flights" in body:
+        compact["flights_count"] = body.get("flights_count") or len(body.get("flights") or [])
+        compact["flight_ids"] = [
+            item.get("id") for item in (body.get("flights") or [])[:6] if isinstance(item, dict) and item.get("id")
+        ]
+    if "hotels_count" in body or "hotels" in body:
+        compact["hotels_count"] = body.get("hotels_count") or len(body.get("hotels") or [])
+        compact["hotel_ids"] = [
+            item.get("id") or item.get("name")
+            for item in (body.get("hotels") or [])[:6]
+            if isinstance(item, dict)
+        ]
+    if body.get("itinerary") is not None or body.get("days") is not None:
+        itin = body.get("itinerary") if isinstance(body.get("itinerary"), dict) else body
+        compact["itinerary_days"] = len((itin or {}).get("days") or []) if isinstance(itin, dict) else None
+        compact["destination"] = (itin or {}).get("destination") if isinstance(itin, dict) else None
+    if body.get("attractions") is not None:
+        compact["attractions_count"] = len(body.get("attractions") or [])
+    return json.dumps({k: v for k, v in compact.items() if v not in (None, [], "")}, ensure_ascii=False)
+
+
+def _sanitize_history_for_llm(messages: list, *, max_messages: int = 40) -> list[dict]:
+    """Keep recent dialogue; compact old tool results; never orphan tool messages.
+
+    Full history remains in checkpointer state; this only shapes the model prompt.
+    """
+    vanilla = bool(getattr(settings, "VANILLA_REACT", False))
+    window = 80 if vanilla else max_messages
+    prepared: list[dict] = []
+    tool_indices = [i for i, m in enumerate(messages) if m.get("role") == "tool"]
+    recent_tool_cutoff = tool_indices[-4] if len(tool_indices) > 4 else -1
+
+    for index, message in enumerate(messages):
+        role = message.get("role")
+        if role not in {"user", "assistant", "tool"}:
+            continue
+        item: dict = {"role": role, "content": _text(message)}
+        if message.get("tool_calls"):
+            item["tool_calls"] = message["tool_calls"]
+        if message.get("tool_call_id"):
+            item["tool_call_id"] = message["tool_call_id"]
+        if role == "tool":
+            item["content"] = _compact_tool_content(
+                item["content"],
+                keep_detail=vanilla or index >= recent_tool_cutoff,
+            )
+            if message.get("name"):
+                item["name"] = message["name"]
+        prepared.append(item)
+
+    if len(prepared) > window:
+        prepared = prepared[-window:]
+
+    # Drop leading orphan tool messages (parent assistant tool_calls fell outside window).
+    while prepared and prepared[0].get("role") == "tool":
+        prepared.pop(0)
+
+    # Ensure every assistant tool_calls block has matching tool responses in-window.
+    fixed: list[dict] = []
+    pending_ids: set[str] = set()
+    for message in prepared:
+        role = message.get("role")
+        if role == "assistant" and message.get("tool_calls"):
+            pending_ids = {
+                str(call.get("id"))
+                for call in message["tool_calls"]
+                if isinstance(call, dict) and call.get("id")
+            }
+            fixed.append(message)
+            continue
+        if role == "tool":
+            call_id = str(message.get("tool_call_id") or "")
+            if call_id and call_id not in pending_ids:
+                # Orphan tool result — skip to avoid API 400.
+                continue
+            fixed.append(message)
+            if call_id in pending_ids:
+                pending_ids.discard(call_id)
+            continue
+        # User/assistant text: if previous assistant still awaits tools, drop those tool_calls
+        # from the open assistant (should not happen with correct graph) by closing pending.
+        if pending_ids:
+            # Incomplete batch before a new user turn — strip broken open assistant tool_calls.
+            for idx in range(len(fixed) - 1, -1, -1):
+                if fixed[idx].get("role") == "assistant" and fixed[idx].get("tool_calls"):
+                    stripped = dict(fixed[idx])
+                    stripped.pop("tool_calls", None)
+                    if not (stripped.get("content") or "").strip():
+                        stripped["content"] = "Tools were requested; results are summarized in trip context."
+                    fixed[idx] = stripped
+                    break
+            pending_ids = set()
+        fixed.append(message)
+
+    if pending_ids:
+        # Trailing incomplete tool_calls — strip to avoid API error on this request.
+        for idx in range(len(fixed) - 1, -1, -1):
+            if fixed[idx].get("role") == "assistant" and fixed[idx].get("tool_calls"):
+                stripped = dict(fixed[idx])
+                stripped.pop("tool_calls", None)
+                if not (stripped.get("content") or "").strip():
+                    stripped["content"] = "Tools were requested; results are summarized in trip context."
+                fixed[idx] = stripped
+                break
+    return fixed
+
+
 def _context_block(state: dict, context: dict, preferences: dict, overrides: dict | None = None) -> str:
+    from smartflight.agent.v4_context import slim_context_block
+
     store = state.get("result_store") if isinstance(state.get("result_store"), dict) else {}
     known = [key for key in ("flights", "hotels", "itinerary", "attractions") if store.get(key)]
     time_context = state.get("time_context") if isinstance(state.get("time_context"), dict) else {}
     overrides = overrides if isinstance(overrides, dict) else (
         state.get("preference_overrides") if isinstance(state.get("preference_overrides"), dict) else {}
     )
-    return (
-        "time_context="
-        + json.dumps(time_context, ensure_ascii=False, default=str)
-        + "\ntrip_context="
-        + json.dumps(context, ensure_ascii=False, default=str)
-        + "\nuser_preferences="
-        + json.dumps(preferences, ensure_ascii=False, default=str)
-        + "\npreference_overrides="
-        + json.dumps(overrides, ensure_ascii=False, default=str)
-        + "\nPreference layers: tool args > preference_overrides > user_preferences. "
-        "home_city is the durable home departure city; origin in trip_context is this trip. "
-        "Temporary star/budget/stop changes belong in tool args (and then overrides), not the durable archive. "
-        "save_preference only for an explicit lasting preference; UserPanel is the durable archive UI."
-        + "\nstored_result_kinds="
-        + json.dumps(known, ensure_ascii=False)
-        + "\nweekday_index: 0=Monday .. 6=Sunday"
+    return slim_context_block(
+        time_context=time_context,
+        context=context,
+        preferences=preferences,
+        overrides=overrides,
+        known=known,
     )
 
 
@@ -192,23 +315,65 @@ def _tool_results_need_follow_up(messages: list) -> bool:
     return False
 
 
-def _llm_messages(state: dict, messages: list, context: dict, preferences: dict) -> list[dict]:
-    trimmed = []
-    for message in messages[-24:]:
-        role = message.get("role")
-        if role not in {"user", "assistant", "tool"}:
+def _dedupe_assistant_display(messages: list[dict]) -> list[dict]:
+    """X2: shorten older assistant display prose that restates tool results already in history.
+
+    Keeps user text, clarifications, choice indices, and the latest assistant turn intact.
+    """
+    from smartflight.agent.v4_context import x_flag
+
+    if not x_flag("x2") or not messages:
+        return messages
+    # Find last assistant index — never truncate the in-flight / latest assistant shell.
+    last_asst = max((i for i, m in enumerate(messages) if m.get("role") == "assistant"), default=-1)
+    out: list[dict] = []
+    for i, message in enumerate(messages):
+        if message.get("role") != "assistant" or i == last_asst or message.get("tool_calls"):
+            out.append(message)
             continue
-        item = {"role": role, "content": _text(message)}
-        if message.get("tool_calls"):
-            item["tool_calls"] = message["tool_calls"]
-        if message.get("tool_call_id"):
-            item["tool_call_id"] = message["tool_call_id"]
-        trimmed.append(item)
+        text = _text(message)
+        # Only trim long display replies that look like result restatements (tables / long plans).
+        if len(text) < 600 or ("|" not in text and "Day " not in text and "航班" not in text and "酒店" not in text):
+            out.append(message)
+            continue
+        keep = text[:360].rstrip()
+        if "推荐" in text[:200] or "理由" in text[:200]:
+            # Prefer head which usually holds recommendation rationale.
+            pass
+        # Preserve stable result ids if present later in the text.
+        import re as _re
+
+        ids = list(dict.fromkeys(_re.findall(r"\b(?:FL|HT|IT)-[A-Za-z0-9_-]{4,}\b", text)))[:8]
+        suffix = (" ids=" + ",".join(ids)) if ids else ""
+        out.append({**message, "content": keep + "…" + suffix})
+    return out
+
+
+def _llm_messages(
+    state: dict,
+    messages: list,
+    context: dict,
+    preferences: dict,
+    *,
+    for_final_reply: bool = False,
+) -> list[dict]:
+    from smartflight.agent.v4_context import compact_completed_tool_batches, stage_level, system_prompt, x_flag
+
+    # Persist full messages in state; only the prompt view is sanitized/compacted.
+    window = 28 if stage_level() >= 2 and not bool(getattr(settings, "VANILLA_REACT", False)) else 40
+    trimmed = _sanitize_history_for_llm(messages, max_messages=window)
+    # X1: when tools are unbound for the final user-facing reply, drop older tool batches
+    # so we do not re-inject full history results already reflected in trip_context / this_turn.
+    if for_final_reply and x_flag("x1"):
+        trimmed = compact_completed_tool_batches(trimmed, keep_recent_batches=1, force=True)
+    else:
+        trimmed = compact_completed_tool_batches(trimmed, keep_recent_batches=1)
+    trimmed = _dedupe_assistant_display(trimmed)
     time_context = state.get("time_context") if isinstance(state.get("time_context"), dict) else {}
     with_reminder = _messages_with_reminder(trimmed, time_context, state)
     overrides = state.get("preference_overrides") if isinstance(state.get("preference_overrides"), dict) else {}
     return [
-        {"role": "system", "content": _SYSTEM},
+        {"role": "system", "content": system_prompt(_SYSTEM)},
         {"role": "system", "content": _context_block(state, context, preferences, overrides)},
         *with_reminder,
     ]
@@ -268,18 +433,48 @@ def reason_node(state: AgentState) -> dict:
     # must produce the user-facing reply.
     allow_tools = rounds < MAX_TOOL_ROUNDS and (not followup or _tool_results_need_follow_up(messages))
     client = get_llm_client()
-    llm_messages = _llm_messages({**state, **updates}, messages, context, preferences)
+    llm_messages = _llm_messages(
+        {**state, **updates},
+        messages,
+        context,
+        preferences,
+        for_final_reply=not allow_tools,
+    )
+    from smartflight.services import trace as trace_svc
+    from time import perf_counter
+    import os as _os
+
+    # Competitive eval freezes temperature at 0 when SMARTFLIGHT_REASON_TEMPERATURE is set.
+    _temp_raw = (_os.getenv("SMARTFLIGHT_REASON_TEMPERATURE") or "").strip()
+    reason_temperature = float(_temp_raw) if _temp_raw else 0.2
+    model_name = chat_model()
+    llm_started = perf_counter()
+    trace_svc.emit("llm_started", status="running", model=model_name, scope="top", tool_round=rounds)
     response = client.chat.completions.create(
-        model=chat_model(),
+        model=model_name,
         messages=llm_messages,
-        tools=TOOL_SCHEMAS if allow_tools else None,
-        temperature=0.2,
+        tools=get_tool_schemas() if allow_tools else None,
+        temperature=reason_temperature,
+    )
+    usage = getattr(response, "usage", None)
+    trace_svc.emit(
+        "llm_completed",
+        status="success",
+        model=model_name,
+        scope="top",
+        tool_round=rounds,
+        duration_ms=round((perf_counter() - llm_started) * 1000, 1),
+        input_tokens=getattr(usage, "prompt_tokens", None) if usage else None,
+        output_tokens=getattr(usage, "completion_tokens", None) if usage else None,
+        tool_call_count=len(getattr(response.choices[0].message, "tool_calls", None) or []),
     )
     message = response.choices[0].message
     content = message.content or ""
     if not allow_tools and not content.strip():
+        llm_started = perf_counter()
+        trace_svc.emit("llm_started", status="running", model=model_name, scope="top", tool_round=rounds)
         response = client.chat.completions.create(
-            model=chat_model(),
+            model=model_name,
             messages=[
                 *llm_messages,
                 {
@@ -288,7 +483,19 @@ def reason_node(state: AgentState) -> dict:
                 },
             ],
             tools=None,
-            temperature=0.2,
+            temperature=reason_temperature,
+        )
+        usage = getattr(response, "usage", None)
+        trace_svc.emit(
+            "llm_completed",
+            status="success",
+            model=model_name,
+            scope="top",
+            tool_round=rounds,
+            duration_ms=round((perf_counter() - llm_started) * 1000, 1),
+            input_tokens=getattr(usage, "prompt_tokens", None) if usage else None,
+            output_tokens=getattr(usage, "completion_tokens", None) if usage else None,
+            tool_call_count=0,
         )
         message = response.choices[0].message
         content = message.content or ""
@@ -366,6 +573,10 @@ def _tagged_cards(items: list, call_id: str, query: dict | None = None) -> list:
 
 def tools_node(state: AgentState) -> dict:
     raise_if_progress_cancelled(state.get("progress_id"))
+    from time import perf_counter
+
+    from smartflight.services import trace as trace_svc
+
     messages = [dict(item) for item in (state.get("messages") or [])]
     last = messages[-1] if messages else {}
     calls = list(last.get("pending_tool_calls") or [])
@@ -374,13 +585,73 @@ def tools_node(state: AgentState) -> dict:
         "running_tools",
         "Running requested tools...",
     )
+    batch_started = perf_counter()
+    if calls:
+        trace_svc.emit(
+            "tool_batch_started",
+            status="running",
+            tool_names=[call.get("name") for call in calls],
+            batch_size=len(calls),
+        )
+        for call in calls:
+            trace_svc.emit(
+                "tool_started",
+                status="running",
+                tool_call_id=call.get("id"),
+                tool_name=call.get("name"),
+                tool_round=int(state.get("tool_rounds") or 0),
+                effective_arguments=call.get("arguments") if isinstance(call.get("arguments"), dict) else {},
+            )
     results = execute_tool_calls(calls, dict(state))
+    if calls:
+        for call, result in zip(calls, results):
+            status = str((result or {}).get("status") or "unknown")
+            event = "tool_failed" if status in {"unavailable", "error", "failed"} else "tool_completed"
+            provider = None
+            quote_source = None
+            for key in ("flights", "hotels"):
+                cards = (result or {}).get(key) or []
+                if cards and isinstance(cards[0], dict):
+                    provider = cards[0].get("quoteProvider") or cards[0].get("dataMode")
+                    quote_source = cards[0].get("quoteStatus") or cards[0].get("dataMode")
+                    break
+            count = 0
+            for key in ("flights", "hotels", "attractions"):
+                items = (result or {}).get(key)
+                if isinstance(items, list):
+                    count = max(count, len(items))
+            if (result or {}).get("itinerary"):
+                count = max(count, 1)
+            trace_svc.emit(
+                event,
+                status=status,
+                tool_call_id=call.get("id"),
+                tool_name=call.get("name") or (result or {}).get("tool"),
+                tool_round=int(state.get("tool_rounds") or 0),
+                effective_arguments=(result or {}).get("effective_preferences")
+                or (call.get("arguments") if isinstance(call.get("arguments"), dict) else {}),
+                result_count=count,
+                result_status=status,
+                provider=provider,
+                quote_source=quote_source,
+                error_code=(result or {}).get("error") or ((result or {}).get("message") if status != "ok" else None),
+            )
+        trace_svc.emit(
+            "tool_batch_completed",
+            status="success",
+            duration_ms=round((perf_counter() - batch_started) * 1000, 1),
+            batch_size=len(calls),
+        )
     context = dict(state.get("trip_context") or {})
     preferences = dict(state.get("user_preferences") or {})
     overrides = dict(state.get("preference_overrides") or {})
     store = dict(state.get("result_store") or {})
     this_turn = dict(store.get("this_turn") or {})
     executed = list(state.get("executed_calls") or [])
+    prior_destination = str(context.get("destination") or "").strip()
+    prior_origin = str(context.get("origin") or context.get("departure_city") or "").strip()
+    from smartflight.agent.v4_context import x_flag as _x_flag
+
     for call, result in zip(calls, results):
         messages.append(
             {
@@ -398,8 +669,35 @@ def tools_node(state: AgentState) -> dict:
             from smartflight.agent.react_tools import apply_trip_context_patch
 
             context = apply_trip_context_patch(context, result.get("trip_context_patch") or {})
+        override_patch = dict(result.get("preference_override_patch") or {})
+        # X3: when the real trip destination/origin changes, drop stale temporary overlays
+        # that were not restated in this call (prevents Chengdu budget leaking into Hangzhou).
+        if _x_flag("x3") and arguments.get("update_trip") is True:
+            new_destination = str(context.get("destination") or "").strip()
+            new_origin = str(context.get("origin") or context.get("departure_city") or "").strip()
+            trip_changed = (
+                (new_destination and prior_destination and new_destination != prior_destination)
+                or (new_origin and prior_origin and new_origin != prior_origin)
+            )
+            if trip_changed:
+                for key in (
+                    "max_stops",
+                    "direct_only",
+                    "hotel_min_stars",
+                    "hotel_budget_per_night",
+                    "hotel_budget_currency",
+                    "seat_class",
+                    "hotel_area",
+                    "rooms",
+                    "interests",
+                    "pace",
+                ):
+                    if key not in override_patch:
+                        overrides.pop(key, None)
+            prior_destination = new_destination or prior_destination
+            prior_origin = new_origin or prior_origin
         # Temporary trip-task preference overlays (stars/budget/stops) survive later date-only edits.
-        for key, value in (result.get("preference_override_patch") or {}).items():
+        for key, value in override_patch.items():
             overrides[key] = value
         if arguments.get("save_preference") is True:
             for key, value in (result.get("preference_patch") or {}).items():
